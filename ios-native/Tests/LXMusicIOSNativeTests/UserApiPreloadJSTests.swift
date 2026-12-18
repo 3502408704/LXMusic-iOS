@@ -109,6 +109,21 @@ final class UserApiPreloadJSTests: XCTestCase {
         XCTAssertEqual((sources["tx"] as? [String: Any])?["qualitys"] as? [String], ["flac24bit"])
         XCTAssertEqual((sources["am"] as? [String: Any])?["qualitys"] as? [String], ["320k", "flac", "hires"])
         XCTAssertEqual((sources["am"] as? [String: Any])?["actions"] as? [String], ["musicUrl", "lyric"])
+        XCTAssertEqual((sources["qs"] as? [String: Any])?["qualitys"] as? [String], ["320k", "flac"])
+        XCTAssertEqual((sources["qs"] as? [String: Any])?["actions"] as? [String], ["musicUrl", "lyric"])
+    }
+
+    func testQishuiRequestKeepsLargeStringIDAndDeclaredQualities() throws {
+        let output = try runHarnessOutput(script: "qishui.js", scenario: "qishui-scenario.json")
+        let events = try XCTUnwrap(output["events"] as? [[String: Any]])
+        let initData = try XCTUnwrap(events.first { $0["action"] as? String == "init" }?["data"] as? [String: Any])
+        let sources = try XCTUnwrap((initData["info"] as? [String: Any])?["sources"] as? [String: Any])
+        XCTAssertEqual((sources["qs"] as? [String: Any])?["qualitys"] as? [String], ["128k", "320k", "flac"])
+        let response = try XCTUnwrap(events.first { $0["action"] as? String == "response" }?["data"] as? [String: Any])
+        XCTAssertEqual(response["status"] as? Bool, true)
+        let result = try XCTUnwrap(response["result"] as? [String: Any])
+        XCTAssertEqual(result["source"] as? String, "qs")
+        XCTAssertEqual((result["data"] as? [String: Any])?["url"] as? String, "https://media.example/7197717475881682977/flac")
     }
 
     func testCeruV1ExportsRequestsNoticesAndFailures() throws {

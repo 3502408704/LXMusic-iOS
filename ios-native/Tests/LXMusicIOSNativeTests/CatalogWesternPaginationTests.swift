@@ -21,6 +21,46 @@ final class CatalogWesternPaginationTests: XCTestCase, @unchecked Sendable {
          try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil)))
     }
 
+    func testPlaylistSearchUsesProviderPaginationAndReturnsDetailIdentifiers() async throws {
+        for site in [MusicSite.kw, .kg, .tx, .wy, .mg] {
+            let catalog = NativeCatalog { request in
+                let args = try Self.arguments(request)
+                let body: CatalogRow
+                switch site {
+                case .kw:
+                    XCTAssertEqual(args["ft"], "playlist")
+                    XCTAssertEqual(args["pn"], "1")
+                    body = ["TOTAL": "2", "abslist": [["playlistid": "42", "name": "Mix", "nickname": "DJ"]]]
+                case .kg:
+                    XCTAssertEqual(request.url?.path, "/api/v3/search/special")
+                    XCTAssertEqual(args["page"], "2")
+                    body = ["status": 1, "data": ["total": 2, "info": [["specialid": 42, "specialname": "Mix", "nickname": "DJ"]]]]
+                case .tx:
+                    let rpc = try Self.rpc(request)
+                    XCTAssertEqual(rpc.text("req.param.search_type"), "3")
+                    XCTAssertEqual(rpc.text("req.param.page_num"), "2")
+                    let section = ["list": [["dissid": "42", "dissname": "Mix", "creator": ["name": "DJ"]] as CatalogRow]]
+                    body = ["code": 0, "req": ["code": 0, "data": ["meta": ["sum": 2], "body": ["songlist": section]]]]
+                case .wy:
+                    XCTAssertEqual(args["type"], "1000")
+                    XCTAssertEqual(args["offset"], "1")
+                    body = ["code": 200, "result": ["playlistCount": 2, "playlists": [["id": 42, "name": "Mix", "creator": ["nickname": "DJ"]]]]]
+                case .mg:
+                    XCTAssertTrue(args["searchSwitch"]?.contains(#""songlist":1"#) == true)
+                    XCTAssertEqual(args["pageNo"], "2")
+                    body = ["code": "000000", "songListResultData": ["totalCount": 2, "result": [["id": "42", "name": "Mix", "userName": "DJ"]]]]
+                case .am, .qs: throw NativeCatalogError.unsupported
+                }
+                return try Self.response(body, request)
+            }
+            let page = try await catalog.searchPage("Mix", site: site, kind: .playlist, query: .init(page: 2, pageSize: 1))
+            XCTAssertEqual(page.items.map(\.id), ["\(site.rawValue):playlist:42"])
+            XCTAssertEqual(page.items.first?.title, "Mix")
+            XCTAssertEqual(page.items.first?.subtitle, "DJ")
+            XCTAssertFalse(page.hasMore)
+        }
+    }
+
     func testSongSearchPagesUseUpstreamRelevanceFlagsAndPreserveOrder() async throws {
         for site in [MusicSite.kw, .kg, .tx] {
             for page in 1...2 {

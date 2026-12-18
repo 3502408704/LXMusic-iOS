@@ -11,7 +11,13 @@ extension NativeCatalog {
                       "platform": "WebFilter", "filter": "2", "iscorrection": "1", "privilege_filter": "0", "area_code": "1"]
             path = "data.lists"
         case let .search(kind, text):
-            endpoint = mobile + "v3/search/" + (kind == .artist ? "singer" : "album")
+            let type: String = switch kind {
+            case .artist: "singer"
+            case .album: "album"
+            case .playlist: "special"
+            default: throw NativeCatalogError.unsupported
+            }
+            endpoint = mobile + "v3/search/" + type
             params = ["keyword": text, "page": String(query.page), "pagesize": String(query.pageSize)]
             path = kind == .artist ? "data" : "data.info"
         case .hot:

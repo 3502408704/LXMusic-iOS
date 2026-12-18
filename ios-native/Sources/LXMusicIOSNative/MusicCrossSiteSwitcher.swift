@@ -37,7 +37,7 @@ struct MusicCrossSiteSwitcher {
     ) async -> Outcome {
         guard !Task.isCancelled, playbackRequested() else { return .aborted }
         recovery.didSwitchSource()
-        for site in sites where site != item.site {
+        for site in sites where site != item.site && MusicSite.searchable.contains(site) {
             do {
                 try Task.checkCancellation()
                 guard autoSwitchSource() else { break }

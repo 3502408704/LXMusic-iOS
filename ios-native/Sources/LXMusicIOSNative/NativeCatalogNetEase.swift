@@ -10,8 +10,12 @@ extension NativeCatalog {
         case let .search(.song, text):
             return try await neteaseSongSearch(text, query: query)
         case let .search(kind, text):
-            guard kind == .album || kind == .artist else { throw NativeCatalogError.unsupported }
-            let type = kind == .album ? "10" : "100"
+            let type: String = switch kind {
+            case .album: "10"
+            case .artist: "100"
+            case .playlist: "1000"
+            default: throw NativeCatalogError.unsupported
+            }
             endpoint = "cloudsearch/pc"
             params = ["s": text, "type": type, "limit": String(query.pageSize), "offset": String(query.offset), "total": String(query.page == 1)]
             path = "result." + kind.rawValue + "s"; count = "result." + kind.rawValue + "Count"

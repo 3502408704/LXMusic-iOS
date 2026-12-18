@@ -34,8 +34,28 @@ struct BuiltinLyrics: Sendable {
         case .wy: try await netease(item.key)
         case .mg: try await migu(item)
         case .am: try await matchingLyrics(for: item)
+        case .qs: try await qishuiLines(for: item)
         }
         return try Self.checkedText(text)
+    }
+
+    private func qishuiLines(for item: CatalogItem) async throws -> String {
+        do {
+            let raw = try await catalog.qishuiLyric(item.key)
+            guard let lyrics = KaraokeLyrics.parse(kwlrc: raw) else {
+                guard Self.timedLines(from: raw).contains(where: { $0.time != nil }) else { throw BuiltinLyricsError.noLyrics }
+                return try Self.checkedText(raw)
+            }
+            let lrc = try lyrics.lines.map { line in
+                guard let ms = Int64(exactly: (line.start * 1000).rounded()), ms >= 0 else { throw NativeCatalogError.malformed }
+                return String(format: "[%02lld:%02lld.%03lld]", ms / 60000, ms / 1000 % 60, ms % 1000) + line.text
+            }.joined(separator: "\n")
+            return try Self.checkedText(lrc)
+        } catch is CancellationError { throw CancellationError() }
+        catch {
+            try Task.checkCancellation()
+            return try await matchingLyrics(for: item)
+        }
     }
 
     private func matchingLyrics(for item: CatalogItem) async throws -> String {
@@ -69,6 +89,7 @@ struct BuiltinLyrics: Sendable {
         case .kg: try await kugouKrc(item.fields["hash"] ?? item.key)
         case .tx: try await qqQrc(item.fields["songmid"] ?? item.key)
         case .wy: try await neteaseYrc(item.key)
+        case .qs: try await catalog.qishuiLyric(item.key)
         case .kw, .mg, .am: throw NativeCatalogError.unsupported
         }
         return text
@@ -139,7 +160,7 @@ struct BuiltinLyrics: Sendable {
         case .wy: Self.timedLines(from: try await neteaseTranslation(item.key))
         case .tx: Self.timedLines(from: try await qqTranslation(item.fields["songmid"] ?? item.key))
         case .kg: try await kugouTranslationTrack(item.fields["hash"] ?? item.key)
-        case .kw, .mg, .am: throw BuiltinLyricsError.noLyrics
+        case .kw, .mg, .am, .qs: throw BuiltinLyricsError.noLyrics
         }
         guard !lines.isEmpty else { throw BuiltinLyricsError.noLyrics }
         return lines

@@ -13,10 +13,17 @@ extension NativeCatalog {
                     "psrf_qqaccess_token": "", "psrf_qqopenid": "", "psrf_qqunionid": "", "tmeAppID": "qqmusic",
                     "tmeLoginType": 0, "uin": "0", "wid": "7223299733393904640"]
             let searchID = UUID().uuidString.replacingOccurrences(of: "-", with: "") + String(format: "%05d", Int.random(in: 0..<100000))
+            let (type, section): (Int, String) = switch kind {
+            case .song: (0, "song")
+            case .artist: (1, "singer")
+            case .album: (2, "album")
+            case .playlist: (3, "songlist")
+            case .board: throw NativeCatalogError.unsupported
+            }
             params = ["query": text, "num_per_page": query.pageSize, "page_num": query.page,
-                      "search_type": kind == .album ? 2 : kind == .artist ? 1 : 0,
+                      "search_type": type,
                       "grp": 1, "remoteplace": "txt.newclient.top", "searchid": searchID]
-            path = "body." + (kind == .artist ? "singer" : kind.rawValue) + ".list"
+            path = "body." + section + ".list"
             totalPath = "meta.sum"
         case .hot:
             module = "tencent_musicsoso_hotkey.HotkeyService"; method = "GetHotkeyForQQMusicPC"
@@ -137,8 +144,8 @@ extension NativeCatalog {
         case .board:
             id = row.text("topId"); title = row.text("title"); artist = row.text("period"); image = row.text("frontPicUrl", "headPicUrl")
         case .playlist:
-            id = row.text("Playlist.basic.tid", "basic.tid"); title = row.text("Playlist.basic.title", "basic.title"); artist = row.text("Playlist.basic.creator.nick", "basic.creator.nick")
-            image = row.text("Playlist.basic.cover.medium_url", "Playlist.basic.cover.default_url", "basic.cover.medium_url", "basic.cover.default_url")
+            id = row.text("Playlist.basic.tid", "basic.tid", "dissid"); title = row.text("Playlist.basic.title", "basic.title", "dissname"); artist = row.text("Playlist.basic.creator.nick", "basic.creator.nick", "creator.name")
+            image = row.text("Playlist.basic.cover.medium_url", "Playlist.basic.cover.default_url", "basic.cover.medium_url", "basic.cover.default_url", "imgurl")
         }
         return CatalogItem(site: .tx, kind: kind, key: id, title: title, subtitle: artist, album: row.text("album.name"), artwork: catalogArtwork(image), fields: fields)
     }

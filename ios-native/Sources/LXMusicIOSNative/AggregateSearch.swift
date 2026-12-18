@@ -5,8 +5,6 @@ import Combine
 
 /// 保留各站游标与失败状态，按批次稳定追加去重结果。
 @MainActor final class AggregateSearchModel {
-    nonisolated static let searchKinds: [CatalogKind] = [.song, .album, .artist]
-
     struct Partition: Identifiable {
         let site: MusicSite
         let pager: CatalogPager
@@ -33,7 +31,7 @@ import Combine
         partitions.filter { $0.pager.hasMore && !$0.pager.busy && $0.pager.failure == nil }.map(\.site)
     }
 
-    init(sites: [MusicSite] = MusicSite.allCases) {
+    init(sites: [MusicSite] = MusicSite.searchable) {
         partitions = sites.map { Partition(site: $0, pager: CatalogPager()) }
     }
 

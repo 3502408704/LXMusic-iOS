@@ -13,5 +13,6 @@ send(EVENT_NAMES.inited, {
     wy: { type: 'music', actions: ['musicUrl'], qualitys: ['master', '320k', 'lossless'] },
     tx: { type: 'music', actions: ['musicUrl', 'lyric'], qualitys: ['flac24bit'] },
     am: { type: 'music', actions: ['musicUrl', 'lyric', 'unknown'], qualitys: ['320k', 'flac', 'hires', 'future-quality'] },
+    qs: { type: 'music', actions: ['musicUrl', 'lyric', 'unknown'], qualitys: ['320k', 'flac', 'future-quality'] },
   },
 }).catch(err => console.log('inited rejected:', err.message))

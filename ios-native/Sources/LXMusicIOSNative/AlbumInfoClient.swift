@@ -154,7 +154,7 @@ struct AlbumInfoClient: Sendable {
                 ])
             try row.check("code", equals: "200")
             return MusicAlbumYear.parse(row.text("album.publishTime"))
-        case .mg:
+        case .mg, .qs:
             return nil
         case .am:
             let item = try await catalog.detail(CatalogItem(site: .am, kind: .album, key: key, title: ""))

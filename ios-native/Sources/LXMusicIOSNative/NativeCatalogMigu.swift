@@ -108,8 +108,12 @@ extension NativeCatalog {
     }
 
     private func miguSearch(_ kind: CatalogKind, text: String, query: CatalogQuery) async throws -> CatalogRowsPage {
-        guard [.song, .album, .artist].contains(kind) else { throw NativeCatalogError.unsupported }
-        let type = kind == .artist ? "singer" : kind.rawValue
+        let type: String = switch kind {
+        case .song, .album: kind.rawValue
+        case .artist: "singer"
+        case .playlist: "songlist"
+        case .board: throw NativeCatalogError.unsupported
+        }
         let switches = ["song", "album", "singer", "tagSong", "mvSong", "bestShow", "songlist", "lyricSong"].map { key in
             let enabled = key == type || (kind == .song && (key == "tagSong" || key == "bestShow"))
             return "\"\(key)\":\(enabled ? 1 : 0)"
@@ -119,7 +123,7 @@ extension NativeCatalog {
             "searchSwitch": "{" + switches + "}", "isCorrect": "0", "isCopyright": "1", "sort": "0", "sid": "USS"
         ], headers: Self.miguSearchHeaders(text))
         try data.check("code", equals: "000000")
-        let prefix = type + "ResultData"
+        let prefix = kind == .playlist ? "songListResultData" : type + "ResultData"
         let total = Int(data.text(prefix + ".totalCount"))
         let rows: [CatalogRow], consumed: Int
         if kind == .song, let groups = data.at(prefix + ".resultList") as? [[CatalogRow]] {
@@ -198,7 +202,7 @@ extension NativeCatalog {
         let row = input["objectInfo"] as? CatalogRow ?? input
         let id: String, title: String
         var fields = [String: String](), singer = row.text("singer")
-        var album = row.text("album"), image = row.text("img3", "img2", "img1", "imageUrl", "img")
+        var album = row.text("album"), image = row.text("img3", "img2", "img1", "imageUrl", "img", "musicListPicUrl")
         if image.isEmpty { image = ((row["albumImgs"] ?? row["imgItems"]) as? [CatalogRow])?.first?.text("img") ?? "" }
         if image.hasPrefix("/") && !image.hasPrefix("//") { image = "https://d.musicapp.migu.cn" + image }
         switch kind {
@@ -222,14 +226,16 @@ extension NativeCatalog {
             fields["duration"] = row.text("duration", "length")
         case .album, .artist: id = row.text("id"); title = row.text("name")
         case .board: id = row.text("rankId"); title = row.text("rankName")
-        case .playlist: id = row.text("resId", "logEvent.contentId"); title = row.text("txt", "title")
+        case .playlist:
+            id = row.text("resId", "logEvent.contentId", "id"); title = row.text("txt", "title", "name")
+            singer = row.text("userName", "singer")
         }
         return CatalogItem(site: .mg, kind: kind, key: id, title: title, subtitle: singer, album: album, artwork: catalogArtwork(image), fields: fields)
     }
 }
 
 // The upstream search protocol requires MD5; keep signing available on non-Apple test hosts too.
-private func miguMD5(_ text: String) -> String {
+func miguMD5(_ text: String) -> String {
     var bytes = Array(text.utf8)
     let bitCount = UInt64(bytes.count) * 8
     bytes.append(0x80)

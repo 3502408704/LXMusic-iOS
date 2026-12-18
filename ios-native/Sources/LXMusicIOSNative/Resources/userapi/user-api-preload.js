@@ -159,7 +159,7 @@ globalThis.lx_setup = (key, id, name, description, version, author, homepage, ra
   const events = {
     request: null,
   }
-  const allSources = ['kw', 'kg', 'tx', 'wy', 'mg', 'am', 'local']
+  const allSources = ['kw', 'kg', 'tx', 'wy', 'mg', 'am', 'qs', 'local']
   // T5（FR-017）：透传表从官方四档扩为官方四档 + hires/atmos/atmos_plus/master——
   // 脚本声明的这些档不再被过滤（AC-017）；表外未知档仍在 handleInit 交集处拒绝（BR-007 其余不变）。
   const supportQualitys = {
@@ -169,6 +169,7 @@ globalThis.lx_setup = (key, id, name, description, version, author, homepage, ra
     wy: ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master'],
     mg: ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master'],
     am: ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master'],
+    qs: ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master'],
     local: [],
   }
   const supportActions = {
@@ -178,6 +179,7 @@ globalThis.lx_setup = (key, id, name, description, version, author, homepage, ra
     wy: ['musicUrl', 'lyric'],
     mg: ['musicUrl', 'lyric'],
     am: ['musicUrl', 'lyric'],
+    qs: ['musicUrl', 'lyric'],
     xm: ['musicUrl'],
     local: ['musicUrl', 'lyric', 'pic'],
   }

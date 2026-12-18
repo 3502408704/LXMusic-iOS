@@ -44,7 +44,10 @@ struct CatalogRowsPage {
 }
 
 enum MusicSite: String, Codable, CaseIterable, Sendable {
-    case kw, kg, tx, wy, mg, am
+    case kw, kg, tx, wy, mg, am, qs
+
+    /// 可用于聚合和自动匹配的完整搜索站点。汽水联想仅供单站检索。
+    static var searchable: [Self] { allCases.filter { $0 != .qs } }
 
     var title: String {
         switch self {
@@ -54,13 +57,14 @@ enum MusicSite: String, Codable, CaseIterable, Sendable {
         case .wy: "网易云音乐"
         case .mg: "咪咕"
         case .am: "Apple Music"
+        case .qs: "汽水音乐"
         }
     }
 }
 
 /// 聚合居首并作为默认搜索站点；实际目录操作按 MusicSite 适配。
 enum MusicStation: String, Codable, CaseIterable, Sendable {
-    case aggregate, kw, kg, tx, wy, mg, am
+    case aggregate, kw, kg, tx, wy, mg, am, qs
 
     var title: String {
         switch self {
@@ -70,6 +74,7 @@ enum MusicStation: String, Codable, CaseIterable, Sendable {
         case .wy: "网易云音乐"
         case .mg: "咪咕"
         case .am: "Apple Music"
+        case .qs: "汽水音乐"
         case .aggregate: "聚合"
         }
     }
@@ -84,12 +89,13 @@ enum MusicStation: String, Codable, CaseIterable, Sendable {
     var switchActionTitle: String { "切换到\(title)" }
 
     static func choices(includingAggregate: Bool) -> [Self] {
-        allCases.filter { includingAggregate || !$0.isAggregate }
+        includingAggregate ? allCases : allCases.filter { !$0.isAggregate }
     }
 }
 
 enum CatalogKind: String, Codable, CaseIterable, Sendable {
     case song, album, artist, board, playlist
+    static let searchKinds: [Self] = [.song, .album, .artist, .playlist]
     var title: String {
         switch self {
         case .song: "歌曲"

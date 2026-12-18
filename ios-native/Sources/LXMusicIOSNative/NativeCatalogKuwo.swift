@@ -115,12 +115,12 @@ extension NativeCatalog {
         case .album: id = row.text("albumid", "id"); name = row.text("name", "title")
         case .artist: id = row.text("ARTISTID"); name = row.text("ARTIST")
         case .board: id = row.text("sourceid"); name = row.text("name")
-        case .playlist: id = row.text("id"); name = row.text("name")
+        case .playlist: id = row.text("playlistid", "id"); name = row.text("name")
         }
-        let artist = row.text("ARTIST", "artist", "uname").replacingOccurrences(of: "&nbsp;", with: " ")
+        let artist = row.text("ARTIST", "artist", "uname", "nickname").replacingOccurrences(of: "&nbsp;", with: " ")
         let artworkKeys: [String] = switch kind {
         case .board: ["pic2", "pic", "pic5", "hts_img", "hts_PICPATH", "pic120", "img"]
-        case .playlist: ["img", "pic", "hts_img", "hts_PICPATH", "pic120"]
+        case .playlist: ["hts_pic", "img", "pic", "hts_img", "hts_PICPATH", "pic120"]
         default: ["hts_img", "hts_PICPATH", "pic120", "pic", "img", "PICPATH"]
         }
         // Nonempty placeholders must not hide a valid fallback image.

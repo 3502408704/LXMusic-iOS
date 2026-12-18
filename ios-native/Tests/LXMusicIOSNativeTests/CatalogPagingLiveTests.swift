@@ -9,6 +9,24 @@ final class CatalogPagingLiveTests: XCTestCase, @unchecked Sendable {
     func testNetEasePages() async throws { try await probe(.wy) }
     func testMiguPages() async throws { try await probe(.mg) }
 
+    func testPlaylistKeywordSearchAndTracks() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["LX_CATALOG_PAGING_LIVE"] == "1", "Opt-in live pagination probe")
+        let catalog = NativeCatalog()
+        for site in [MusicSite.kw, .kg, .tx, .wy, .mg] {
+            do {
+                let first = try await catalog.searchPage("周杰伦", site: site, kind: .playlist, query: .init(pageSize: 5))
+                let playlist = try XCTUnwrap(first.items.first, site.title)
+                XCTAssertTrue(first.hasMore, site.title)
+                try await verifyNext(first, label: "\(site.rawValue) playlist search") {
+                    try await catalog.searchPage("周杰伦", site: site, kind: .playlist, query: .init(page: 2, pageSize: 5))
+                }
+                let tracks = try await catalog.tracksPage(playlist, query: .init(pageSize: 5))
+                XCTAssertFalse(tracks.items.isEmpty, site.title)
+                XCTAssertTrue(tracks.items.allSatisfy { $0.site == site && $0.kind == .song })
+            } catch { XCTFail("\(site.title) 歌单搜索或详情：\(error)") }
+        }
+    }
+
     private func verifyNext(_ first: CatalogPage, label: String, load: () async throws -> CatalogPage) async throws {
         print("PAGING \(label): first=\(first.items.count) total=\(String(describing: first.total)) more=\(first.hasMore)")
         guard first.hasMore else { return }

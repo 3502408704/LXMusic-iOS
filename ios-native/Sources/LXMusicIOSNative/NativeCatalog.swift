@@ -45,6 +45,7 @@ struct NativeCatalog: Sendable {
     private let transport: Transport
     private let appleMusic: AppleMusicCatalog
     private let cache = CatalogResultsCache()
+    let qishuiCursors = QishuiCursors()
 
     private static let http: URLSession = {
         let configuration = URLSessionConfiguration.default
@@ -66,7 +67,7 @@ struct NativeCatalog: Sendable {
     }
 
     func searchPage(_ text: String, site: MusicSite, kind: CatalogKind, query: CatalogQuery = .init()) async throws -> CatalogPage {
-        guard [.song, .artist, .album].contains(kind) else { throw NativeCatalogError.unsupported }
+        guard CatalogKind.searchKinds.contains(kind) else { throw NativeCatalogError.unsupported }
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return CatalogPage(items: [], total: 0, hasMore: false) }
         return try await cachedPage(.search(kind, text), site, kind, query: query, key: "search:\(text)")
@@ -120,6 +121,7 @@ struct NativeCatalog: Sendable {
         case .tx: return try await qqCategories(kind)
         case .wy: return try await neteaseCategories(kind)
         case .mg: return try await miguCategories(kind)
+        case .qs: return kind == .playlist ? try await qishuiCategories() : []
         case .am:
             // 流派项统一来自 storefront 流派目录，按 Apple 返回顺序整表取回，失败向 UI 传播（空态＋重试）。
             // 榜单分类 = 固定三类 + 流派歌曲榜（id 供榜单请求参数映射）；歌单分类 = 全部流派。
@@ -145,6 +147,14 @@ struct NativeCatalog: Sendable {
         guard query.page > 0, (1...100).contains(query.pageSize), query.page <= Int.max / query.pageSize else { throw NativeCatalogError.malformed }
         // MusicKit resolves the account storefront for each request; never reuse another storefront's cache.
         if site == .am { return try await appleMusic.page(operation, kind: kind, query: query) }
+        // 游标和已读取的曲目必须同批，不能把上一次浏览的末页拼到本次克隆中。
+        if site == .qs {
+            switch operation {
+            case .search, .collections(.playlist), .tracks:
+                return try await items(operation, site, kind, query: query)
+            default: break
+            }
+        }
         let key = "\(site.rawValue):\(kind.rawValue):\(key):\(query.page):\(query.pageSize):\(query.category):\(query.sort)"
         if let existing = await cache.lookup(key) { return existing }
         let result = try await items(operation, site, kind, query: query)
@@ -165,6 +175,7 @@ struct NativeCatalog: Sendable {
             case .wy: Self.neteaseItem(row, kind)
             case .mg: Self.miguItem(row, kind)
             case .am: AppleMusicCatalog.item(row, kind: kind)
+            case .qs: Self.qishuiItem(row, kind)
             }
             guard !item.key.isEmpty, !item.title.isEmpty, seen.insert(item.key).inserted else { return nil }
             if kind == .song, let duration = item.fields["duration"], !duration.isEmpty {
@@ -185,6 +196,7 @@ struct NativeCatalog: Sendable {
         case .tx: try await qq(operation, query: query)
         case .wy: try await netease(operation, query: query)
         case .mg: try await migu(operation, query: query)
+        case .qs: try await qishui(operation, query: query)
         case .am: throw NativeCatalogError.unsupported
         }
     }

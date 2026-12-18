@@ -66,6 +66,19 @@ final class AppleMusicCatalogTests: XCTestCase, @unchecked Sendable {
         }, storefront: { "US" }))
     }
 
+    func testPlaylistKeywordSearchPreservesStorefrontForDetail() async throws {
+        let catalog = client(#"{"results":{"playlists":{"data":[{"id":"pl.mix","type":"playlists","attributes":{"name":"Mix"}}]}}}"#) { url in
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            XCTAssertEqual(url.path, "/v1/catalog/us/search")
+            XCTAssertTrue(query.contains(URLQueryItem(name: "types", value: "playlists")))
+            XCTAssertTrue(query.contains(URLQueryItem(name: "term", value: "Mix")))
+        }
+        let page = try await catalog.searchPage("Mix", site: .am, kind: .playlist)
+        XCTAssertEqual(page.items.map(\.id), ["am:playlist:pl.mix"])
+        XCTAssertEqual(page.items.first?.fields["storefront"], "us")
+        XCTAssertFalse(page.hasMore)
+    }
+
     func testSearchMapsMetadataWithoutPlaybackAndCapsPageSize() async throws {
         let catalog = client("{\"results\":{\"songs\":{\"data\":[\(Self.song)]}}}") { url in
             let query = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!

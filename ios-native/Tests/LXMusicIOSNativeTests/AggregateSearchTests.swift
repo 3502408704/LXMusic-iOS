@@ -8,15 +8,15 @@ import XCTest
     // MARK: AC-021 站点列表六站（可见菜单与 VoiceOver 切换动作同源数据）
 
     func testStationListIncludesAppleMusicAndAggregate() {
-        XCTAssertEqual(MusicStation.allCases.count, 7)
+        XCTAssertEqual(MusicStation.allCases.count, 8)
         // 用户 2026-11-22 指令：聚合站居六站之首并作为默认搜索站点（FR-021）。
         XCTAssertEqual(MusicStation.allCases.first, .aggregate)
         XCTAssertEqual(MusicStation.allCases.map(\.title),
-                       ["聚合", "酷我", "酷狗", "QQ 音乐", "网易云音乐", "咪咕", "Apple Music"])
+                       ["聚合", "酷我", "酷狗", "QQ 音乐", "网易云音乐", "咪咕", "Apple Music", "汽水音乐"])
         XCTAssertEqual(MusicStation.aggregate.title, "聚合")
         // VoiceOver 命名切换动作朗读名与可见菜单同源、覆盖六站（MusicStationPicker 两通道共用）。
         XCTAssertEqual(MusicStation.allCases.map(\.switchActionTitle),
-                       ["切换到聚合", "切换到酷我", "切换到酷狗", "切换到QQ 音乐", "切换到网易云音乐", "切换到咪咕", "切换到Apple Music"])
+                       ["切换到聚合", "切换到酷我", "切换到酷狗", "切换到QQ 音乐", "切换到网易云音乐", "切换到咪咕", "切换到Apple Music", "切换到汽水音乐"])
     }
 
     func testStationRawValuesKeepPersistedDefaultsCompatible() {
@@ -33,12 +33,12 @@ import XCTest
         XCTAssertEqual(home.compactMap(\.site), MusicSite.allCases)
         XCTAssertFalse(home.contains(.aggregate))
         XCTAssertEqual(home.map(\.switchActionTitle),
-                       ["切换到酷我", "切换到酷狗", "切换到QQ 音乐", "切换到网易云音乐", "切换到咪咕", "切换到Apple Music"])
+                       ["切换到酷我", "切换到酷狗", "切换到QQ 音乐", "切换到网易云音乐", "切换到咪咕", "切换到Apple Music", "切换到汽水音乐"])
 
         let search = MusicStation.choices(includingAggregate: true)
         XCTAssertEqual(search, [.aggregate] + home)
-        XCTAssertEqual(search.last, .am)
-        XCTAssertEqual(search.last?.switchActionTitle, "切换到Apple Music")
+        XCTAssertEqual(search.last?.switchActionTitle, "切换到汽水音乐")
+        XCTAssertFalse(MusicSite.searchable.contains(.qs))
     }
 
     // MARK: AC-021/AC-024 聚合页定界：检索为主体，无榜单/歌单分类
@@ -48,9 +48,9 @@ import XCTest
         for station in MusicStation.allCases where station != .aggregate {
             XCTAssertFalse(station.isAggregate)
         }
-        XCTAssertEqual(AggregateSearchModel.searchKinds, [.song, .album, .artist])
+        XCTAssertEqual(CatalogKind.searchKinds, [.song, .album, .artist, .playlist])
         // 浏览面（主页货架/榜单/歌单分类）按 MusicSite 适配且保持五站——聚合无法进入浏览面（AC-024）。
-        XCTAssertEqual(MusicSite.allCases.map(\.rawValue), ["kw", "kg", "tx", "wy", "mg", "am"])
+        XCTAssertEqual(MusicSite.allCases.map(\.rawValue), ["kw", "kg", "tx", "wy", "mg", "am", "qs"])
         XCTAssertNil(MusicSite(rawValue: MusicStation.aggregate.rawValue))
     }
 
@@ -59,13 +59,13 @@ import XCTest
     func testAggregateFirstLoadRunsFivePartitionsInParallel() async {
         let model = AggregateSearchModel()
         // 所有分区 fetch 进入后才放行：串行实现会等到上限超时后继续，断言随即失败（不挂起）。
-        let barrier = EntryBarrier(total: MusicSite.allCases.count)
+        let barrier = EntryBarrier(total: MusicSite.searchable.count)
         await model.loadAll { site, _ in
             await barrier.enterAndWait(site)
             return CatalogPage(items: [CatalogItem(site: site, kind: .song, key: "\(site.rawValue)-1", title: "歌")],
                                total: 1, hasMore: false)
         }
-        let entered = barrier.hasAllEntered(Set(MusicSite.allCases))
+        let entered = barrier.hasAllEntered(Set(MusicSite.searchable))
         XCTAssertTrue(entered, "五分区未并行发起检索")
         for partition in model.partitions {
             XCTAssertNil(partition.pager.failure)
@@ -89,7 +89,7 @@ import XCTest
         XCTAssertFalse(failed?.pager.busy ?? true)
         XCTAssertEqual(model.pendingSites(), [])
         // 其余四分区完整。
-        for site in MusicSite.allCases where site != .tx {
+        for site in MusicSite.searchable where site != .tx {
             let pager = model.partition(site)?.pager
             XCTAssertNil(pager?.failure)
             XCTAssertEqual(pager?.items.map(\.key), ["\(site.rawValue)-1"])
@@ -123,7 +123,7 @@ import XCTest
         XCTAssertNil(tx?.pager.failure)
         XCTAssertEqual(tx?.pager.items.map(\.key), ["tx-retried"])
         // 其他分区未被触碰。
-        for site in MusicSite.allCases where site != .tx {
+        for site in MusicSite.searchable where site != .tx {
             XCTAssertEqual(model.partition(site)?.pager.items.map(\.key), ["once-\(site.rawValue)"])
         }
     }
@@ -208,7 +208,7 @@ import XCTest
     func testAggregatePartitionRetryAccessibilityTitlesCoverAllSites() {
         // 可见文案仍为「重试本页」；VoiceOver 朗读名 = 重试 + 站点名 + 结果。
         XCTAssertEqual(AggregatePartitionA11y.retryTitle(.tx), "重试QQ 音乐结果")
-        XCTAssertEqual(MusicSite.allCases.map { AggregatePartitionA11y.retryTitle($0) },
+        XCTAssertEqual(MusicSite.searchable.map { AggregatePartitionA11y.retryTitle($0) },
                        ["重试酷我结果", "重试酷狗结果", "重试QQ 音乐结果", "重试网易云音乐结果", "重试咪咕结果", "重试Apple Music结果"])
     }
 
@@ -241,7 +241,7 @@ import XCTest
 
     func testKindResetClearsDeduplicationAndCompletedEmptyPagesAreNotPending() async {
         let model = AggregateSearchModel(sites: [.kw, .tx])
-        for kind in AggregateSearchModel.searchKinds {
+        for kind in CatalogKind.searchKinds {
             model.reset(for: "test", kind: kind)
             XCTAssertEqual(model.kind, kind)
             XCTAssertTrue(model.items.isEmpty)
@@ -249,7 +249,7 @@ import XCTest
                 CatalogPage(items: [CatalogItem(site: site, kind: kind, key: "1", title: "Name", subtitle: "Singer")],
                             total: 1, hasMore: false)
             }
-            XCTAssertEqual(model.items.count, kind == .artist ? 2 : 1)
+            XCTAssertEqual(model.items.count, [.artist, .playlist].contains(kind) ? 2 : 1)
             XCTAssertEqual(model.items.first?.kind, kind)
         }
         model.reset(for: "empty")
