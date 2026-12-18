@@ -18,6 +18,72 @@ final class MusicLibraryStoreTests: XCTestCase {
                                    subtitle: "Singer", album: "Album", fields: ["songmid": "other-key"])
     private let remote = URL(string: "https://library.invalid/audio/")!
 
+    func testPlaylistLibraryMembershipPersistsAndRemovalPreservesPlaylist() async throws {
+        let directory = try sandbox()
+        let store = downloads(in: directory)
+        try await store.download(song, from: remote)
+        let id = try store.createPlaylist(named: "资料库歌单", adding: song)
+        let other = try store.createPlaylist(named: "共用歌曲", adding: song)
+        XCTAssertNil(store.playlists[0].inLibrary)
+        try store.addPlaylistToLibrary(id)
+        XCTAssertEqual(MusicLibraryStore(directory: directory).playlists.first { $0.id == id }?.inLibrary, true)
+        let audio = try XCTUnwrap(store.localURL(for: song))
+
+        try store.removePlaylistFromLibrary(id)
+        XCTAssertFalse(store.contains(song))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: audio.path))
+        XCTAssertEqual(store.playlists.first { $0.id == id }?.songs, [song])
+        XCTAssertNil(store.playlists.first { $0.id == id }?.inLibrary)
+        XCTAssertEqual(store.playlists.first { $0.id == other }?.songs, [song])
+        XCTAssertEqual(MusicLibraryStore(directory: directory).playlists, store.playlists)
+    }
+
+    func testDeletingLibraryPlaylistKeepsAudioAndRejectsMissingIDs() async throws {
+        let directory = try sandbox()
+        let store = downloads(in: directory)
+        try await store.download(song, from: remote)
+        let id = try store.createPlaylist(named: "保留音频", adding: song)
+        try store.addPlaylistToLibrary(id)
+        try store.deletePlaylist(id)
+        XCTAssertTrue(store.contains(song))
+        XCTAssertNotNil(store.localURL(for: song))
+        XCTAssertThrowsError(try store.addPlaylistToLibrary(id))
+        XCTAssertThrowsError(try store.removePlaylistFromLibrary(id))
+    }
+
+    func testStalePlaylistRemovalCannotDeleteMedia() async throws {
+        let directory = try sandbox()
+        let store = downloads(in: directory)
+        try await store.download(song, from: remote)
+        let id = try store.createPlaylist(named: "过期窗口", adding: song)
+        try store.addPlaylistToLibrary(id)
+        let newer = MusicLibraryStore(directory: directory)
+        try newer.createPlaylist(named: "另一个窗口")
+        XCTAssertThrowsError(try store.removePlaylistFromLibrary(id))
+        XCTAssertEqual(store.playlists.first?.inLibrary, true)
+        XCTAssertNotNil(store.localURL(for: song))
+        XCTAssertTrue(store.contains(song))
+    }
+
+    func testPlaylistLibraryRemovalCleansImportedReferencesAndUpdatesSharedAlbum() async throws {
+        let directory = try sandbox()
+        let store = downloads(in: directory)
+        try await store.download(song, from: remote)
+        let source = directory.appendingPathComponent("Imported.wav")
+        try libraryWave().write(to: source)
+        let imported = try await store.importFile(source)
+        let id = try store.createPlaylist(named: "混合歌单", adding: [song, imported])
+        let other = try store.createPlaylist(named: "其他歌单", adding: imported)
+        try store.addPlaylistToLibrary(id)
+        try store.upsertAlbum(MusicAlbumRecord(id: "album", site: song.site, key: "album", title: "专辑",
+            artist: "歌手", tracks: [MusicAlbumTrack(item: song, state: .downloaded)]))
+        try store.removePlaylistFromLibrary(id)
+        XCTAssertEqual(store.playlists.first { $0.id == id }?.songs, [song])
+        XCTAssertEqual(store.playlists.first { $0.id == other }?.songs, [])
+        XCTAssertTrue(store.imported.isEmpty)
+        XCTAssertEqual(store.albumRecord(id: "album")?.tracks.first?.state, .pending)
+    }
+
     func testDownloadActionRepairsMissingFilesAndOnlyOffersHigherQuality() async throws {
         let directory = try sandbox()
         let store = downloads(in: directory)

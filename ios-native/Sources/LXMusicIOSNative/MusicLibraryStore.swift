@@ -6,10 +6,18 @@ import Combine
 import FoundationNetworking
 #endif
 
-struct MusicLibraryPlaylist: Identifiable, Codable {
+struct MusicPlaylistOrigin: Codable, Equatable, Sendable {
+    let site: MusicSite
+    let accountID: String
+    let playlistID: String
+}
+
+struct MusicLibraryPlaylist: Identifiable, Codable, Equatable {
     let id: UUID
     let name: String
     var songs: [CatalogItem]
+    var remote: MusicPlaylistOrigin? = nil
+    var inLibrary: Bool? = nil
 }
 
 /// UI snapshots contain paths only; checking files belongs outside view evaluation.
@@ -331,6 +339,23 @@ final class MusicLibraryStore {
         try commit { $0.playlists[i].songs.append(item) }
     }
 
+    @discardableResult
+    func syncPlaylist(_ origin: MusicPlaylistOrigin, name: String, songs: [CatalogItem],
+                      expected: MusicLibraryPlaylist?) throws -> UUID {
+        guard MusicAccount.sites.contains(origin.site), !origin.accountID.isEmpty, !origin.playlistID.isEmpty,
+              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              songs.allSatisfy({ $0.site == origin.site && $0.kind == .song && !$0.key.isEmpty && !$0.title.isEmpty }),
+              Set(songs.map(\.id)).count == songs.count else { throw MusicAccountError.incomplete }
+        guard playlists.first(where: { $0.remote == origin }) == expected else { throw MusicLibraryError.changedIndex }
+        let value = MusicLibraryPlaylist(id: expected?.id ?? UUID(), name: name, songs: songs,
+                                        remote: origin, inLibrary: expected?.inLibrary)
+        try commit { next in
+            if let i = next.playlists.firstIndex(where: { $0.remote == origin }) { next.playlists[i] = value }
+            else { next.playlists.append(value) }
+        }
+        return value.id
+    }
+
     func remove(_ item: CatalogItem, from playlist: UUID) throws {
         let i = try playlistIndex(playlist)
         try commit { $0.playlists[i].songs.removeAll { $0.id == item.id } }
@@ -339,6 +364,18 @@ final class MusicLibraryStore {
     func deletePlaylist(_ id: UUID) throws {
         let i = try playlistIndex(id)
         try commit { $0.playlists.remove(at: i) }
+    }
+
+    @discardableResult
+    func addPlaylistToLibrary(_ id: UUID) throws -> MusicLibraryPlaylist {
+        let i = try playlistIndex(id)
+        try commit { $0.playlists[i].inLibrary = true }
+        return playlists[i]
+    }
+
+    func removePlaylistFromLibrary(_ id: UUID) throws {
+        let i = try playlistIndex(id)
+        try removeMedia(itemIDs: Set(playlists[i].songs.map(\.id)), playlistID: id)
     }
 
     private func playlistIndex(_ id: UUID) throws -> Int {
@@ -427,7 +464,7 @@ final class MusicLibraryStore {
         }
     }
 
-    private func removeMedia(itemIDs: Set<String>, albumID: String? = nil) throws {
+    private func removeMedia(itemIDs: Set<String>, albumID: String? = nil, playlistID: UUID? = nil) throws {
         let removed = index.entries.filter { itemIDs.contains($0.item.id) }
         let removedMedia = removed.flatMap { [artworkLocation(for: $0.item), lyricLocation(for: $0.item)] }
         try commit { next in
@@ -440,6 +477,7 @@ final class MusicLibraryStore {
             }
             // 本地文件移除后没有在线回退；同步清理失效歌单引用。
             for i in next.playlists.indices {
+                if next.playlists[i].id == playlistID { next.playlists[i].inLibrary = nil }
                 next.playlists[i].songs.removeAll { itemIDs.contains($0.id) && $0.key.hasPrefix("local:") }
             }
         }
