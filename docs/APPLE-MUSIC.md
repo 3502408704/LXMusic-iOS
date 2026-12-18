@@ -15,7 +15,7 @@ Apple 的自动令牌配置文档将 MusicKit 描述为关联 Bundle ID 的运�
 
 | 功能 | 官方目录路径 |
 |---|---|
-| 歌曲、专辑、艺人搜索 | `/v1/catalog/{storefront}/search`，按 `types` 请求 |
+| 歌曲、专辑、艺人、歌单搜索 | `/v1/catalog/{storefront}/search`，按 `types` 请求 |
 | 流派目录 | `/v1/catalog/{storefront}/genres`，按 `limit`/`offset` 分页 |
 | 榜单分类与流派过滤 | `/v1/catalog/{storefront}/charts`，`types=songs|albums`、`genre=<流派id>`、`with=dailyGlobalTopCharts` |
 | 榜单列表与歌曲 | `/v1/catalog/{storefront}/charts?types=songs` |
