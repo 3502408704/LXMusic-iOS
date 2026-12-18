@@ -7,6 +7,8 @@ import SwiftUI
     @AppStorage("music.defaultSite") private var defaultSite = MusicStation.aggregate.rawValue
     @AppStorage("music.showArtwork") private var showArtwork = true
     @AppStorage("music.playMode") private var playMode = "list"
+    @Environment(\.sizeCategory) private var size
+    @AccessibilityFocusState private var focused: String?
     @State private var confirmingClearHistory = false
     @State private var confirmingClearURLCache = false
 
@@ -16,7 +18,7 @@ import SwiftUI
 
     var body: some View {
         Form {
-            Section("播放") {
+            Section(header: Label("播放", systemImage: "play.circle")) {
                 Picker("播放模式", selection: Binding(get: { playMode }, set: { value in
                     if let mode = MusicPlayMode(rawValue: value) { session.setPlayMode(mode) }
                 })) {
@@ -31,10 +33,10 @@ import SwiftUI
                 Toggle("淡入淡出", isOn: $preferences.crossfade)
                 if preferences.crossfade {
                     VStack(alignment: .leading) {
-                        HStack {
+                        AdaptiveActionStack(spacing: 4) {
                             Text("淡化时长")
-                            Spacer()
-                            Text(crossfadeDurationText)
+                            if !size.isAccessibilityCategory { Spacer() }
+                            Text(crossfadeDurationText).monospacedDigit().foregroundStyle(Color.musicDetail)
                         }.accessibilityHidden(true)
                         Slider(value: $preferences.crossfadeDuration, in: 1...8, step: 0.5) {
                             Text("淡化时长")
@@ -43,6 +45,7 @@ import SwiftUI
                     }
                 }
                 Button("清除播放链接缓存", role: .destructive) { confirmingClearURLCache = true }
+                    .accessibilityFocused($focused, equals: "cache")
             }
 
             Section {
@@ -55,7 +58,7 @@ import SwiftUI
                     ForEach(MusicQuality.values, id: \.self) { Text(MusicQuality.displayName($0)).tag($0) }
                 }
             } header: {
-                Text("音源音质")
+                Label("音源音质", systemImage: "hifispeaker")
             }
 
             Section {
@@ -65,28 +68,31 @@ import SwiftUI
                 ))
                 Toggle("显示热门搜索", isOn: $preferences.showHotSearch)
                 Toggle("显示搜索历史", isOn: $preferences.showSearchHistory)
+                    .accessibilityFocused($focused, equals: "showHistory")
                 Button("清除搜索历史", role: .destructive) { confirmingClearHistory = true }
                     .disabled(preferences.searchHistory.isEmpty)
+                    .accessibilityFocused($focused, equals: "history")
             } header: {
-                Text("搜索")
+                Label("搜索", systemImage: "magnifyingglass")
             }
 
-            Section("歌曲列表") {
+            Section(header: Label("歌曲列表", systemImage: "music.note.list")) {
                 Toggle("显示专辑名称", isOn: $preferences.showAlbum)
                 Toggle("显示歌曲时长", isOn: $preferences.showDuration)
                 Toggle("显示封面", isOn: $showArtwork)
             }
 
-            Section("音源") {
+            Section(header: Label("音源", systemImage: "waveform")) {
+                NavigationLink("账号歌单", destination: MusicAccountsView(store: session.library))
                 Picker("Apple Music 播放来源", selection: $preferences.officialAppleMusic) {
                     Text("Apple Music 官方").tag(true)
                     Text("已选音源").tag(false)
                 }
                 if preferences.officialAppleMusic {
-                    HStack {
+                    AdaptiveActionStack {
                         Text("官方音质设置")
-                        Spacer()
-                        Text("系统设置 → App → 音乐 → 音频质量").foregroundStyle(.secondary)
+                        if !size.isAccessibilityCategory { Spacer() }
+                        Text("系统设置 → App → 音乐 → 音频质量").foregroundStyle(Color.musicDetail)
                     }.accessibilityElement(children: .combine)
                     MusicAppleCatalogAccess(site: .am) { AppleMusicSubscriptionRow() }
                 }
@@ -101,7 +107,7 @@ import SwiftUI
                 Text("分享")
             }
 
-            Section("外观") {
+            Section(header: Label("外观", systemImage: "circle.lefthalf.filled")) {
                 Picker("主题", selection: $preferences.appearance) {
                     Text("跟随系统").tag("system")
                     Text("浅色").tag("light")
@@ -109,7 +115,10 @@ import SwiftUI
                 }
             }
         }
+        .musicForm()
         .navigationTitle("设置")
+        .onChange(of: confirmingClearURLCache) { if !$0 { focused = "cache" } }
+        .onChange(of: confirmingClearHistory) { if !$0 { focused = preferences.searchHistory.isEmpty ? "showHistory" : "history" } }
         .alert("清除搜索历史？", isPresented: $confirmingClearHistory) {
             Button("清除", role: .destructive) { preferences.clearSearchHistory() }
             Button("取消", role: .cancel) {}
@@ -144,10 +153,10 @@ private struct AppleMusicSubscriptionRow: View {
                 SystemAccessibilityAnnouncer().announce(result)
             }
         } label: {
-            HStack {
+            AdaptiveActionStack {
                 Text("订阅播放权限")
-                Spacer()
-                Text(checking == nil ? status : "查询中").foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Text(checking == nil ? status : "查询中").foregroundStyle(Color.musicDetail)
             }
         }
         .disabled(checking != nil)

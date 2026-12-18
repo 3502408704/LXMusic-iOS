@@ -46,6 +46,7 @@ struct MusicPlaybackQualityView: View {
                 }
             }
         }
+        .musicForm()
         .navigationTitle("音质详情")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
@@ -56,10 +57,7 @@ struct MusicPlaybackQualityView: View {
     }
 
     private func detail(_ name: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(name).font(.caption).foregroundStyle(.secondary)
-            Text(verbatim: value)
-        }.accessibilityElement(children: .combine)
+        MusicParameter(name: name, value: value)
     }
 }
 #endif

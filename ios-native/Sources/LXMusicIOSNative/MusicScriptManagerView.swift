@@ -10,6 +10,7 @@ import UniformTypeIdentifiers
     @State private var review: MusicScript?
     @State private var makeDefault = false
     @State private var showingCheck = false
+    @AccessibilityFocusState private var focused: String?
     @State private var removal: MusicScript?
     @State private var message: String?
     @State private var work: Task<Void, Never>?
@@ -24,13 +25,16 @@ import UniformTypeIdentifiers
         Form {
             Section(header: Text("已导入音源")) {
                 if store.scripts.isEmpty { Text("暂无音源，请从右上角更多菜单导入。") }
-                ForEach(displayScripts) { row($0) }
+                ForEach(displayScripts) { script in
+                    row(script).accessibilityFocused($focused, equals: script.id.uuidString)
+                }
             }
             if let error = store.loadError { Text(error) }
             if let message { Text(message).accessibilityLabel("错误：\(message)") }
             if work != nil { ProgressView("正在处理音源") }
         }
         .disabled(work != nil)
+        .musicForm()
         .navigationTitle("音源管理")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -40,7 +44,7 @@ import UniformTypeIdentifiers
                         Button("选择脚本文件") { makeDefault = false; picking = true }
                     }
                     Button("音源检测") { showingCheck = true }.disabled(store.scripts.isEmpty)
-                }.disabled(work != nil)
+                }.disabled(work != nil).accessibilityFocused($focused, equals: "more")
             }
         }
         .background(ScriptLinkPrompt(isPresented: $showLinkPrompt, initial: link) { submitted in
@@ -54,7 +58,7 @@ import UniformTypeIdentifiers
         .background(NavigationLink(isActive: Binding(get: { review != nil }, set: { if !$0 { review = nil } })) {
             if let review { ScriptPreview(store: store, script: review, makeDefault: makeDefault) }
         } label: { EmptyView() }.accessibilityHidden(true))
-        .sheet(isPresented: $showingCheck) {
+        .sheet(isPresented: $showingCheck, onDismiss: { focused = "more" }) {
             NavigationView { MusicSourceCheckView(store: store) }.navigationViewStyle(.stack)
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.data]) { result in
@@ -72,11 +76,13 @@ import UniformTypeIdentifiers
             Alert(title: Text("删除 \(script.name)？"), message: Text("删除后需重新导入。"),
                   primaryButton: .destructive(Text("删除")) {
                       run {
-                          try store.remove(script.id)
+                          let index = displayScripts.firstIndex { $0.id == script.id } ?? 0
+                      try store.remove(script.id)
+                      focused = MusicNavigation.afterRemoval(at: index, in: displayScripts)?.id.uuidString ?? "more"
                           announce("音源已删除")
                       }
                   },
-                  secondaryButton: .cancel(Text("取消")))
+                  secondaryButton: .cancel(Text("取消")) { focused = script.id.uuidString })
         }
         .onDisappear { work?.cancel() }
     }
@@ -86,7 +92,7 @@ import UniformTypeIdentifiers
             enabledRow(script)
         } else {
             Button { select(script) } label: { rowInfo(script, enabled: false) }
-                .buttonStyle(.plain)
+                .buttonStyle(MusicPress())
                 .accessibilityHint("预览并启用为默认音源")
                 .contextMenu {
                     Button("启用") { makeDefault = false; review = script }
@@ -99,51 +105,37 @@ import UniformTypeIdentifiers
 
     private func enabledRow(_ script: MusicScript) -> some View {
         let poolIndex = store.enabledIDs.firstIndex(of: script.id) ?? 0
-        return moveActions(for: script, canUp: poolIndex > 0, canDown: poolIndex + 1 < store.enabledIDs.count, on:
-            Button { select(script) } label: { rowInfo(script, enabled: true) }
-                .buttonStyle(.plain)
-                .accessibilityHint("设为默认音源并移到首位")
-                .accessibilityAddTraits(poolIndex == 0 ? .isSelected : [])
-                .contextMenu {
-                    Button("设为默认音源") { select(script) }
-                    Button("停用") { disable(script) }
-                    if poolIndex > 0 { Button("上移") { move(script, offset: -1) } }
-                    if poolIndex + 1 < store.enabledIDs.count { Button("下移") { move(script, offset: 1) } }
-                    Button("删除", role: .destructive) { removal = script }
-                }
-                .accessibilityAction(named: Text("停用")) { disable(script) }
-        )
+        return Button { select(script) } label: { rowInfo(script, enabled: true) }
+            .buttonStyle(MusicPress())
+            .accessibilityHint("设为默认音源并移到首位")
+            .accessibilityAddTraits(poolIndex == 0 ? .isSelected : [])
+            .contextMenu {
+                Button("设为默认音源") { select(script) }
+                Button("停用") { disable(script) }
+                if poolIndex > 0 { Button("上移") { move(script, offset: -1) } }
+                if poolIndex + 1 < store.enabledIDs.count { Button("下移") { move(script, offset: 1) } }
+                Button("删除", role: .destructive) { removal = script }
+            }
+            .accessibilityAction(named: Text("停用")) { disable(script) }
+        .musicAction("上移", when: poolIndex > 0) { move(script, offset: -1) }
+        .musicAction("下移", when: poolIndex + 1 < store.enabledIDs.count) { move(script, offset: 1) }
         .accessibilityAction(named: Text("删除")) { removal = script }
         .accessibilityAction(named: Text("设为默认音源")) { select(script) }
     }
 
-    /// 池首/池尾源不挂不可用的移动自定义操作；菜单与自定义操作同名（停用/上移/下移/删除）。
-    @ViewBuilder private func moveActions(for script: MusicScript, canUp: Bool, canDown: Bool, on base: some View) -> some View {
-        if canUp, canDown {
-            base.accessibilityAction(named: Text("上移")) { move(script, offset: -1) }
-                .accessibilityAction(named: Text("下移")) { move(script, offset: 1) }
-        } else if canUp {
-            base.accessibilityAction(named: Text("上移")) { move(script, offset: -1) }
-        } else if canDown {
-            base.accessibilityAction(named: Text("下移")) { move(script, offset: 1) }
-        } else {
-            base
-        }
-    }
-
     private func rowInfo(_ script: MusicScript, enabled: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
+            AdaptiveActionStack(spacing: 6) {
                 Text(script.name).font(.headline)
                 // 默认音源 = 启用池首项（派生自 enabledIDs，排序变化即随 store 发布即时更新徽标）。
                 if enabled, store.enabledIDs.first == script.id {
-                    Text("默认").font(.caption2).foregroundColor(.accentColor)
+                    Text("默认").font(.caption.bold()).foregroundColor(.musicAccent)
                         .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.15), in: Capsule())
+                        .background(Color.musicAccent.opacity(0.08), in: Capsule())
                 }
             }
             if !script.version.isEmpty { Text("版本：\(script.version)").font(.subheadline) }
-            Text(enabled ? "已启用" : "已停用").font(.subheadline).foregroundColor(.secondary)
+            Text(enabled ? "已启用" : "已停用").font(.subheadline).foregroundColor(.musicDetail)
         }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
     }
 
@@ -241,11 +233,11 @@ struct ScriptPreview: View {
             Section("启用权限") {
                 Text("启用后脚本能联网并获取所选歌曲的信息。仅启用你信任的脚本。")
                 Button(makeDefault ? "启用并设为默认音源" : installed ? "启用音源" : "确定导入并启用") { enabling = true }
-                    .disabled(enabling)
+                    .buttonStyle(.borderedProminent).controlSize(.large).disabled(enabling)
                 if enabling { ProgressView("正在启用音源") }
                 if let failure { Text(failure) }
             }
-        }.navigationTitle("音源预览").navigationBarTitleDisplayMode(.inline)
+        }.musicForm().navigationTitle("音源预览")
             .task(id: enabling) {
                 guard enabling else { return }
                 failure = nil

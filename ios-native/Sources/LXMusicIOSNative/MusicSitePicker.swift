@@ -34,17 +34,21 @@ struct MusicStationPicker: View {
             }.pickerStyle(.inline)
         } label: {
             HStack(spacing: 8) {
-                Text(name).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                Text(station.title).fixedSize(horizontal: false, vertical: true)
-                Image(systemName: "chevron.down")
+                AdaptiveActionStack(spacing: 8) {
+                    Text(name).font(.subheadline).foregroundStyle(Color.musicDetail)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(station.title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
                     .font(.footnote.weight(.semibold))
                     .accessibilityHidden(true)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 8))
+            .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .contentShape(Rectangle())
         }
         .foregroundStyle(.primary)
         .accessibilityLabel(Text(name))

@@ -315,7 +315,6 @@ extension MusicSession {
         if item.key.hasPrefix("local:") {
             guard let url = library.localURL(for: item) else {
                 error = "音频文件不可用，无法分享。"
-                SystemAccessibilityAnnouncer().announce(error!)
                 return
             }
             panel = .shareFile(url)
@@ -335,7 +334,6 @@ extension MusicSession {
                 SystemAccessibilityAnnouncer().announce("歌曲和临时播放链接已复制")
             } catch {
                 self.error = "分享失败：\(error.localizedDescription)"
-                SystemAccessibilityAnnouncer().announce(self.error!)
             }
         }
     }

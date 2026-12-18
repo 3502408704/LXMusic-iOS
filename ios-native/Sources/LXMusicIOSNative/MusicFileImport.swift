@@ -47,11 +47,12 @@ struct MusicFileImportScreen: View {
                 ScriptPreview(store: session.scripts, script: script)
             } else {
                 Form {
-                    if let message { Text(message) }
+                    if let message { Label(message, systemImage: "checkmark.circle") }
                     else if let failure {
-                        Section("导入失败") { Text(failure) }
+                        Section("导入失败") { Label(failure, systemImage: "exclamationmark.triangle") }
                     } else { ProgressView("正在导入文件") }
                 }
+                .musicForm()
                 .navigationTitle("文件导入")
             }
         }

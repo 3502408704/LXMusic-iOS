@@ -44,15 +44,11 @@ struct MusicSongInformationScreen: View {
                     }
                 }
             }
-        }.navigationTitle("歌曲信息").navigationBarTitleDisplayMode(.inline)
+        }.musicForm().navigationTitle("歌曲信息")
     }
 
     private func valueRow(_ name: String, _ value: String) -> some View {
-        AdaptiveActionStack(spacing: 8) {
-            Text(name).foregroundStyle(.secondary)
-            Text(value).frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-        }.accessibilityElement(children: .combine)
+        MusicParameter(name: name, value: value)
     }
 }
 #endif

@@ -1,6 +1,13 @@
 #if canImport(SwiftUI)
 import SwiftUI
 
+extension View {
+    @ViewBuilder func musicAction(_ title: String, when available: Bool, action: @escaping () -> Void) -> some View {
+        if available { accessibilityAction(named: Text(title), action) }
+        else { self }
+    }
+}
+
 public struct AdaptiveActionStack<Content: View>: View {
     @Environment(\.sizeCategory) private var sizeCategory
     private let spacing: CGFloat

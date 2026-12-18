@@ -13,10 +13,10 @@ struct MusicSourceCheckView: View {
         Form {
             Section("检测设置") {
                 TextField("检索词", text: $keyword).submitLabel(.done)
-                    .accessibilityLabel("用于音源检测的检索词")
+                    .accessibilityLabel("检索词")
                 Toggle("包含已停用音源", isOn: $includeDisabled)
                 Text("使用每站第一首搜索结果验证基础音质，每秒最多一次检测请求。只有全部有效测试失败且没有未确定结果才停用。")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.footnote).foregroundStyle(Color.musicDetail)
                 if includeDisabled {
                     Text("检测会运行已停用的脚本并允许联网；通过后仍保持停用。仅检测你信任的脚本。")
                         .font(.footnote)
@@ -29,7 +29,8 @@ struct MusicSourceCheckView: View {
                 } else {
                     Button(check.results.isEmpty ? "开始检测" : "重新检测") {
                         work = Task { await check.run(store: store, keyword: keyword, includeDisabled: includeDisabled) }
-                    }.disabled(keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }.buttonStyle(.borderedProminent).controlSize(.large)
+                    .disabled(keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if !check.progress.isEmpty { Text(check.progress) }
                 }
             }
@@ -41,12 +42,13 @@ struct MusicSourceCheckView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("\(item.site.title)：\(item.verdict.title)").font(.headline)
                             if !item.song.isEmpty { Text(item.song) }
-                            Text(item.detail).font(.footnote).foregroundStyle(.secondary)
+                            Text(item.detail).font(.footnote).foregroundStyle(Color.musicDetail)
                         }.accessibilityElement(children: .combine)
                     }
                 }
             }
         }
+        .musicForm()
         .navigationTitle("音源检测")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {

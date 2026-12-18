@@ -141,7 +141,7 @@ struct MusicAlbumCoverView: View {
                     }
                 }
             }
-        }.frame(width: size, height: size).clipShape(RoundedRectangle(cornerRadius: 6)).accessibilityHidden(true)
+        }.frame(width: size, height: size).musicCover(radius: size == nil ? 16 : 8)
     }
 }
 
@@ -189,34 +189,39 @@ struct MusicAlbumHeader: View {
     var removeAlbum: (() -> Void)? = nil
 
     var body: some View {
-        VStack(spacing: 6) {
-            MusicAlbumCoverView(artwork: artwork, cachedFile: cachedFile, size: coverWidth)
-            let heading = Text(title).font(.title2.bold()).multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
-            if let removeAlbum {
-                heading.accessibilityAction(named: "移除专辑", removeAlbum)
-                    .contextMenu { Button("移除专辑", role: .destructive, action: removeAlbum) }
-            } else { heading }
-            if !artist.isEmpty {
-                if let openArtist {
-                    Button(action: openArtist) {
-                        Text(artist).font(.subheadline).foregroundStyle(.tint)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }.frame(minHeight: 44)
-                        .accessibilityLabel("艺人：\(artist)")
-                        .accessibilityHint("查看艺人歌曲")
-                } else {
-                    Text(artist).font(.subheadline).foregroundStyle(.secondary)
+        MusicFeaturedArtwork(artwork: artwork, cachedFile: cachedFile) { cover in
+            VStack(spacing: 8) {
+                MusicHeroCover(image: cover, width: min(coverWidth, 320)).padding(.bottom, 12)
+                let heading = Text(title).font(.title.bold()).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                if let removeAlbum {
+                    heading.accessibilityAction(named: "移除专辑", removeAlbum)
+                        .contextMenu { Button("移除专辑", role: .destructive, action: removeAlbum) }
+                } else { heading }
+                if !artist.isEmpty {
+                    if let openArtist {
+                        Button(action: openArtist) {
+                            Text(artist).font(.headline).foregroundStyle(Color.musicAccent)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                            .accessibilityLabel("艺人：\(artist)")
+                            .accessibilityHint("查看艺人歌曲")
+                    } else {
+                        Text(artist).font(.subheadline).foregroundStyle(Color.musicDetail)
+                    }
                 }
+                let info = MusicAlbumInfoLine.text(year: year, quality: quality)
+                if !info.isEmpty {
+                    Text(info).font(.caption).foregroundStyle(Color.musicDetail)
+                }
+                Text("\(siteTitle) · 专辑").font(.caption).foregroundStyle(Color.musicDetail)
             }
-            let info = MusicAlbumInfoLine.text(year: year, quality: quality)
-            if !info.isEmpty {
-                Text(info).font(.caption).foregroundStyle(.secondary)
-            }
-            Text("\(siteTitle) · 专辑").font(.caption).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity).padding(.horizontal, 12).padding(.vertical, 24)
         }
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .frame(maxWidth: .infinity)
     }
 }
@@ -238,6 +243,7 @@ struct MusicAlbumPlayPills: View {
                 Label("播放", systemImage: "play.fill").frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule).font(.headline)
             .disabled(tracks.isEmpty)
             .accessibilityLabel("播放专辑《\(title)》")
             .accessibilityHint("以整张专辑曲目为队列播放")
@@ -246,6 +252,7 @@ struct MusicAlbumPlayPills: View {
                 Label("随机播放", systemImage: "shuffle").frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule).font(.headline)
             .disabled(tracks.isEmpty)
             .accessibilityLabel("随机播放专辑《\(title)》")
             .accessibilityHint("随机顺序播放整张专辑")
@@ -298,8 +305,7 @@ struct MusicAlbumTrackRow: View {
                         MusicArtwork(item: item, cachedFile: artworkFile, size: 40)
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(item.title).font(.body).foregroundStyle(.primary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        MusicSongTitle(item: item)
                         if !item.subtitle.isEmpty { Text(item.subtitle).font(.subheadline).foregroundStyle(.secondary) }
                         if showDuration, let duration = item.fields["interval"], !duration.isEmpty {
                             Text(duration).font(.caption).monospacedDigit().foregroundStyle(.secondary)
@@ -308,22 +314,19 @@ struct MusicAlbumTrackRow: View {
                     }
                     Spacer(minLength: 0)
                 }.frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }.buttonStyle(MusicPress())
                 .accessibilityLabel(label)
                 .accessibilityValue(state ?? "")
                 .accessibilityHint("播放歌曲")
-                .musicSongActions(item, library: session.library, play: play)
+                .musicSongActions(item, library: session.library)
+                .musicAction(retryTitle, when: failed, action: retry)
             if failed {
                 Button(action: retry) {
                     Image(systemName: "arrow.clockwise").frame(minWidth: 44, minHeight: 44)
                 }.accessibilityLabel("\(retryTitle)：\(item.title)")
             }
         }
-        // VoiceOver 具名动作与可见重试键同名（仓库惯例）。
-        Group {
-            if failed { content.accessibilityAction(named: retryTitle) { retry() } }
-            else { content }
-        }
+        content.accessibilityElement(children: .contain)
     }
 }
 
@@ -376,7 +379,7 @@ struct MusicAlbumDetailScreen: View {
                                      cachedFile: albums.albumCoverLocation(album.id),
                                      year: publishYear,
                                      quality: albumQuality,
-                                     openArtist: album.subtitle.isEmpty ? nil : {
+                                     openArtist: album.subtitle.isEmpty || !MusicSite.searchable.contains(album.site) ? nil : {
                                          openArtist(fields: album.fields, site: album.site, name: album.subtitle)
                                      })
                     if downloading {
@@ -390,7 +393,7 @@ struct MusicAlbumDetailScreen: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     MusicAlbumPlayPills(title: album.title, tracks: tracks)
-                    Text("歌曲").font(.headline).accessibilityAddTraits(.isHeader)
+                    Text("歌曲").musicSectionTitle()
                     trackList
                 }.padding()
             }
@@ -492,7 +495,7 @@ struct MusicAlbumDetailScreen: View {
         if let failure = loadFailure {
             VStack(alignment: .leading, spacing: 8) {
                 Text("载入失败：\(failure)").foregroundStyle(.secondary)
-                Button("重试") { Task { await loadTracks() } }.frame(minHeight: 44)
+                Button { Task { await loadTracks() } } label: { Text("重试").frame(minWidth: 44, minHeight: 44) }
             }
         } else if !tracksLoaded {
             ProgressView("正在载入")
@@ -621,7 +624,7 @@ struct MusicLibraryAlbumScreen: View {
                                          cachedFile: albums.albumCoverLocation(record.id),
                                          year: publishYear,
                                          quality: albumQuality,
-                                         openArtist: record.artist.isEmpty ? nil : {
+                                         openArtist: record.artist.isEmpty || !MusicSite.searchable.contains(record.site) ? nil : {
                                              openArtist(record)
                                          }, removeAlbum: { confirmRemoval = true })
                         if !downloading, progress.needsDownload {
@@ -637,7 +640,7 @@ struct MusicLibraryAlbumScreen: View {
                             Text(DownloadCopyMap.failureSummary(progress.failed))
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
-                        Text("歌曲").font(.headline).accessibilityAddTraits(.isHeader)
+                        Text("歌曲").musicSectionTitle()
                         ForEach(Array(record.tracks.enumerated()), id: \.element.id) { index, track in
                             MusicAlbumTrackRow(item: track.item, index: index,
                                                state: albumTrackStateText(track, downloadingAlbumID: downloading ? albumID : nil,
@@ -768,7 +771,7 @@ struct MusicLibraryAlbumsSection: View {
         Section("专辑") {
             let records = store.albumRecords
             if records.isEmpty {
-                Text("还没有专辑").foregroundColor(.secondary)
+                Text("还没有专辑").foregroundColor(.musicDetail).accessibilityFocused($focusedAlbum, equals: "albums-empty")
             } else {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top),
                                         count: size.isAccessibilityCategory ? 1 : 2),
@@ -782,8 +785,9 @@ struct MusicLibraryAlbumsSection: View {
             Button("移除专辑", role: .destructive) {
                 guard let record = removing else { return }
                 do {
+                    let index = store.albumRecords.firstIndex { $0.id == record.id } ?? 0
                     try albums.removeAlbum(record.id)
-                    focusedAlbum = store.albumRecords.first?.id
+                    focusedAlbum = MusicNavigation.afterRemoval(at: index, in: store.albumRecords)?.id ?? "albums-empty"
                     SystemAccessibilityAnnouncer().announce("已移除专辑：\(record.title)")
                 } catch { failure = error.localizedDescription }
                 removing = nil
@@ -800,9 +804,10 @@ struct MusicLibraryAlbumsSection: View {
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 MusicAlbumCoverView(artwork: record.artwork, cachedFile: albums.albumCoverLocation(record.id))
-                Text(record.title).font(.body).foregroundStyle(.primary).lineLimit(size.isAccessibilityCategory ? nil : 2)
+                Text(record.title).font(.headline).foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(progress.summary).font(.caption).foregroundStyle(.secondary)
+                if !record.artist.isEmpty { Text(record.artist).font(.subheadline).foregroundStyle(Color.musicDetail) }
+                Text(progress.summary).font(.caption.weight(.medium)).foregroundStyle(Color.musicDetail)
             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
         .accessibilityLabel("专辑《\(record.title)》，\(record.artist)")

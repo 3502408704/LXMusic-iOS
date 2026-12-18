@@ -176,9 +176,11 @@ struct LyricsSheet: View {
     @State private var document: LyricLineCache.Entry?
     @State private var downloadError: String?
     @AccessibilityFocusState private var focusedLyric: Int?
+    @AccessibilityFocusState private var optionsFocused: Bool
     @AccessibilityFocusState private var focusedTranslation: Int?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
 
     private var currentItem: CatalogItem { entry.displayedItem(playing: session.playing) }
     private var followsCurrentSong: Bool { currentItem.id == session.playing?.id }
@@ -194,7 +196,7 @@ struct LyricsSheet: View {
         .navigationBarTitleDisplayMode(.inline)
         // 右上角更多菜单容器（T7）：现有歌词校准迁入；分享/下载歌词由后续任务叠加。
         .toolbar { ToolbarItem(placement: .navigationBarTrailing) { optionsMenu } }
-        .sheet(item: $sharing) { file in
+        .sheet(item: $sharing, onDismiss: { optionsFocused = true }) { file in
             Group {
                 if file.saveToFiles { LyricsSavePicker(url: file.url) }
                 else { MusicAudioFileShare(url: file.url) }
@@ -206,7 +208,7 @@ struct LyricsSheet: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("歌词")
         .onReceive(player.$position) { position in
-            playbackPosition = position
+            if !voiceOver, karaokeTimeline != nil { playbackPosition = position }
             let next = followsCurrentSong ? timeline.index(at: position) : nil
             if currentLyricIndex != next { currentLyricIndex = next }
         }
@@ -236,11 +238,12 @@ struct LyricsSheet: View {
                 .disabled(loadedItemID != currentItem.id || lyricLines.isEmpty)
             Menu("下载歌词") { formatButtons(saveToFiles: true) }
                 .disabled(loadedItemID != currentItem.id || lyricLines.isEmpty)
-            Button("定位当前歌词") { followsPlayback = true; scrollRequest += 1 }
+            Button("定位当前歌词") { followsPlayback = true; scrollRequest += 1 }.disabled(currentLyricIndex == nil)
         } label: {
             Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44)
         }
         .accessibilityLabel("歌词选项")
+        .accessibilityFocused($optionsFocused)
         .accessibilityValue(LyricCalibration.displayText(session.lyricOffsetSeconds))
     }
 
@@ -255,7 +258,6 @@ struct LyricsSheet: View {
                     sharing = LyricExportFile(url: try format.write(document, for: currentItem), saveToFiles: saveToFiles)
                 } catch {
                     downloadError = error.localizedDescription
-                    copier.announce(error.localizedDescription)
                 }
             }.disabled(format == .lrc && !lyricLines.contains { $0.time != nil })
         }
@@ -299,6 +301,7 @@ struct LyricsSheet: View {
                                 translation: line.translation)
                 }
                 karaokeSource = KaraokeLyrics(lines: shifted)
+                playbackPosition = player.position
                 karaokeTimeline = KaraokeTimeline(shifted)
             }
             // 翻译轨装配（T9/FR-304/305）：官方轨（字级自带 + 直连）→ 交替展示；官方轨
@@ -359,7 +362,8 @@ struct LyricsSheet: View {
                     guard generation == translationGeneration else { return } // 切歌后在途回填作废
                     translations.set(index, state)
                 }
-                if generation == translationGeneration, translations[index].text != nil {
+                if generation == translationGeneration, translations[index].text != nil,
+                   !voiceOver || focusedLyric == index {
                     translationLocateIndex = index; translationLocateToken += 1
                 }
             }
@@ -385,7 +389,7 @@ struct LyricsSheet: View {
                             // 行集变化经占位态重建必然先过 onAppear，onChange 兜底行集原位更新。
                             .onAppear {
                                 guard let index = LyricsScrollPolicy.autoScrollTarget(
-                                    followsPlayback: followsPlayback, voiceOver: voiceOver,
+                                    followsPlayback: followsPlayback, voiceOver: voiceOver || switchControl,
                                     currentIndex: currentLyricIndex) else { return }
                                 proxy.scrollTo("lyric\(index)", anchor: .center)
                             }
@@ -408,12 +412,12 @@ struct LyricsSheet: View {
                             }
                             .onChange(of: currentLyricIndex) { index in
                                 guard let index = LyricsScrollPolicy.autoScrollTarget(
-                                    followsPlayback: followsPlayback, voiceOver: voiceOver,
+                                    followsPlayback: followsPlayback, voiceOver: voiceOver || switchControl,
                                     currentIndex: index) else { return }
                                 if reduceMotion {
                                     proxy.scrollTo("lyric\(index)", anchor: .center)
                                 } else {
-                                    withAnimation(.easeInOut) { proxy.scrollTo("lyric\(index)", anchor: .center) }
+                                    withAnimation(.easeInOut(duration: 0.32)) { proxy.scrollTo("lyric\(index)", anchor: .center) }
                                 }
                             }
                     }
@@ -428,7 +432,7 @@ struct LyricsSheet: View {
     private var placeholder: some View {
         Group {
             if lyricsUnavailable {
-                Text("暂无歌词").font(.subheadline).foregroundStyle(.secondary)
+                Text("暂无歌词").font(.subheadline).foregroundStyle(Color.musicDetail)
             } else {
                 ProgressView("正在载入歌词")
             }
@@ -437,7 +441,7 @@ struct LyricsSheet: View {
     }
 
     private var lyricSection: some View {
-        LazyVStack(alignment: .leading, spacing: 10) {
+        LazyVStack(alignment: .leading, spacing: 12) {
             ForEach(lyricLines.indices, id: \.self) { index in
                 self.lyricRow(lyricLines[index], at: index)
                 // 译文行（T9/FR-304 交替展示）：紧跟对应原文行之后；加载/失败态不渲染
@@ -446,7 +450,7 @@ struct LyricsSheet: View {
                     self.translationRow(text, at: index)
                 }
             }
-        }.padding().frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(.horizontal, 24).padding(.vertical, 16).frame(maxWidth: 680, alignment: .leading)
     }
 
     @ViewBuilder
@@ -456,13 +460,7 @@ struct LyricsSheet: View {
         // 一律回退既有逐行样式（FR-033 回退 / FR-035 降级，决策纯函数见 KaraokeTimeline.rowHighlight）。
         let karaoke: KaraokeLine? = if case let .words(karaokeLine)? =
             karaokeTimeline?.rowHighlight(for: line, isCurrent: isCurrent, voiceOver: voiceOver) { karaokeLine } else { nil }
-        Group {
-            if let karaoke {
-                karaokeLabel(karaoke)
-            } else {
-                lyricLabel(line.text, isCurrent: isCurrent)
-            }
-        }
+        MusicLyricText(text: line.text, current: isCurrent, karaoke: karaoke, position: isCurrent ? playbackPosition : 0)
         .id("lyric\(index)")
         // 纯浏览（FR-302）：行不可点播（seek 已移除）；长按或具名辅助功能动作「复制」
         // 复制整行文本（卡拉OK行同取整行 text）并播报；「翻译」定位/触发该行译文（T9）。
@@ -481,37 +479,13 @@ struct LyricsSheet: View {
     /// 带「翻译：」前缀整行朗读。
     private func translationRow(_ text: String, at index: Int) -> some View {
         Text(verbatim: text)
-            .font(.callout)
-            .foregroundStyle(Color.secondary)
+            .font(.body).lineSpacing(3)
+            .foregroundStyle(Color.musicDetail)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .id("translation\(index)")
             .accessibilityLabel("翻译：" + text)
             .accessibilityFocused($focusedTranslation, equals: index)
     }
 
-    private func lyricLabel(_ text: String, isCurrent: Bool) -> some View {
-        Text(verbatim: text)
-            .font(isCurrent ? .body.bold() : .body)
-            .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
-    }
-
-    /// 逐字行渲染（FR-034）：播放进度 ≥ 字起始即点亮（含演唱中的当前字），亮字沿用当前
-    /// 行强调样式、未亮字用非当前行弱化样式。进度经 onReceive(player.$position) 逐拍驱动，
-    /// 拖动进度变化自然联动（同一 playbackPosition）；VoiceOver 由外层 accessibilityLabel
-    /// 整行朗读，逐字样式不进朗读（FR-035）。
-    private func karaokeLabel(_ karaoke: KaraokeLine) -> some View {
-        let flags = karaoke.litFlags(at: playbackPosition)
-        var text = Text(verbatim: "")
-        for (word, lit) in zip(karaoke.words, flags) {
-            text = text + Text(verbatim: word.word)
-                .font(lit ? Font.body.bold() : Font.body)
-                .foregroundColor(lit ? Color.primary : Color.secondary)
-        }
-        return text
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
-    }
 }
 #endif

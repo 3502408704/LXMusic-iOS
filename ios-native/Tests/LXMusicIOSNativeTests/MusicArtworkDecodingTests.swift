@@ -24,6 +24,20 @@ final class MusicArtworkDecodingTests: XCTestCase {
         XCTAssertEqual(downloaded.image.size, decoded.image.size)
     }
 
+    func testSampledPaletteUsesSRGBChannelOrder() async throws {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 32))
+        let red = renderer.image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+        }
+        let decoded = try XCTUnwrap(MusicDecodedArtwork.decode(try XCTUnwrap(red.pngData()), maxPixelSize: 32))
+        let result = await decoded.palette()
+        let palette = try XCTUnwrap(result)
+        XCTAssertEqual(palette.top.x, 1, accuracy: 0.01)
+        XCTAssertEqual(palette.top.z, 0, accuracy: 0.01)
+        XCTAssertEqual(palette.bottom, palette.top)
+    }
+
     func testInvalidArtworkIsNotDecoded() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }

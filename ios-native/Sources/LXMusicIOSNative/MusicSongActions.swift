@@ -10,7 +10,7 @@ private struct MusicSongActions: ViewModifier {
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var library: MusicLibraryStore
     let item: CatalogItem
-    let play: () -> Void
+    var rowFocus: AccessibilityFocusState<String?>.Binding?
     var removeFromPlaylist: (() -> Void)?
     var didRemove: (() -> Void)?
     @State private var panel: MusicPanel?
@@ -18,7 +18,8 @@ private struct MusicSongActions: ViewModifier {
     @State private var confirmRemoval = false
     @State private var failure: String?
     @State private var fileAvailable = true
-    @AccessibilityFocusState private var focused: Bool
+    @AccessibilityFocusState private var localFocus: String?
+    private var focus: AccessibilityFocusState<String?>.Binding { rowFocus ?? $localFocus }
 
     private var inLibrary: Bool { library.contains(item) }
     private var downloadTitle: String? {
@@ -27,7 +28,8 @@ private struct MusicSongActions: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .accessibilityFocused($focused)
+            .accessibilityFocused(focus, equals: item.id)
+            .accessibilityAddTraits(session.playing?.id == item.id ? .isSelected : [])
             .accessibilityAction(named: Text(MusicSongRowAction.information.title)) { panel = .songInfo(item) }
             .accessibilityAction(named: Text(MusicSongRowAction.shareSong.title)) { share() }
             .accessibilityAction(named: Text(MusicSongRowAction.addToPlaylist.title)) { panel = .add(item) }
@@ -47,7 +49,7 @@ private struct MusicSongActions: ViewModifier {
                     Button("从歌单移除", role: .destructive, action: removeFromPlaylist)
                 }
             }
-            .sheet(item: $panel, onDismiss: { focused = true }) { panel in
+            .sheet(item: $panel, onDismiss: { focus.wrappedValue = item.id }) { panel in
                 NavigationView {
                     Group {
                         switch panel {
@@ -60,7 +62,7 @@ private struct MusicSongActions: ViewModifier {
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { self.panel = nil } } }
                 }.navigationViewStyle(.stack)
             }
-            .fullScreenCover(item: $browsedLyric, onDismiss: { focused = true }) { entry in
+            .fullScreenCover(item: $browsedLyric, onDismiss: { focus.wrappedValue = item.id }) { entry in
                 NavigationView {
                     LyricsSheet(session: session, player: session.player, entry: entry)
                         .toolbar {
@@ -70,7 +72,7 @@ private struct MusicSongActions: ViewModifier {
             }
             .confirmationDialog("从资料库移除《\(item.title)》？", isPresented: $confirmRemoval, titleVisibility: .visible) {
                 Button("从资料库中移除", role: .destructive) { remove() }
-                Button("取消", role: .cancel) { focused = true }
+                Button("取消", role: .cancel) { focus.wrappedValue = item.id }
             } message: { Text("将移除本机音频、封面和歌词；本地导入的歌曲也会从歌单中移除，需重新导入才能播放。") }
             .musicPlaylistError($failure)
             .task(id: "\(library.audioLocation(for: item)?.path ?? ""):\(scenePhase)") {
@@ -124,9 +126,10 @@ private struct LibraryAction: ViewModifier {
 @available(iOS 15, *)
 extension View {
     func musicSongActions(_ item: CatalogItem, library: MusicLibraryStore,
-                          play: @escaping () -> Void, removeFromPlaylist: (() -> Void)? = nil,
+                          rowFocus: AccessibilityFocusState<String?>.Binding? = nil,
+                          removeFromPlaylist: (() -> Void)? = nil,
                           didRemove: (() -> Void)? = nil) -> some View {
-        modifier(MusicSongActions(library: library, item: item, play: play,
+        modifier(MusicSongActions(library: library, item: item, rowFocus: rowFocus,
                                   removeFromPlaylist: removeFromPlaylist, didRemove: didRemove))
     }
 }

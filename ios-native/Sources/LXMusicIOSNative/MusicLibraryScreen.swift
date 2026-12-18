@@ -15,6 +15,8 @@ struct MusicLibraryScreen: View {
     @State private var importing = false
     @State private var status = ""
     @State private var error: String?
+    @AccessibilityFocusState private var focusedPlaylist: String?
+    private var libraryPlaylists: [MusicLibraryPlaylist] { store.playlists.filter { $0.inLibrary == true } }
 
     var body: some View {
         List {
@@ -25,8 +27,19 @@ struct MusicLibraryScreen: View {
                 }
             } else {
                 MusicLibraryAlbumsSection(store: store, albums: session.albums, play: play)
+                if !libraryPlaylists.isEmpty {
+                    Section("歌单") {
+                        ForEach(Array(libraryPlaylists.enumerated()), id: \.element.id) { index, playlist in
+                            MusicLocalPlaylistRow(store: store, downloads: session.albums.downloads, playlist: playlist,
+                                                  rowFocus: $focusedPlaylist) {
+                                focusedPlaylist = MusicNavigation.afterRemoval(at: index, in: libraryPlaylists)?.id.uuidString ?? "downloads"
+                            }
+                        }
+                    }
+                }
                 Section("离线音乐") {
                     collectionLink(.downloads, count: store.downloaded.count)
+                        .accessibilityFocused($focusedPlaylist, equals: "downloads")
                     collectionLink(.imports, count: store.imported.count)
                     Button { showPicker = true } label: {
                         Label("从文件导入音频", systemImage: "square.and.arrow.down")
@@ -37,6 +50,7 @@ struct MusicLibraryScreen: View {
                 }
             }
         }
+        .musicForm()
         .navigationTitle("资料库")
         .task(id: scenePhase) {
             guard scenePhase == .active, store.loadError == nil else { return }
@@ -57,7 +71,6 @@ struct MusicLibraryScreen: View {
                         SystemAccessibilityAnnouncer().announce(status)
                     } catch {
                         self.error = error.localizedDescription
-                        SystemAccessibilityAnnouncer().announce("导入失败：\(error.localizedDescription)")
                     }
                 }
             case .failure(let failure):
@@ -132,8 +145,10 @@ private struct MusicLibrarySongs: View {
         List {
             Section {
                 let items = songs
-                if items.isEmpty { Text("暂无歌曲").foregroundColor(.secondary) }
-                ForEach(items) { item in songRow(item, files: files[item.id], availability: availability) }
+                if items.isEmpty { Text("暂无歌曲").foregroundColor(.musicDetail).accessibilityFocused($focusedSong, equals: "library-empty") }
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                    songRow(item, index: index, files: files[item.id], availability: availability)
+                }
             }
         }
         .listStyle(.plain)
@@ -157,7 +172,7 @@ private struct MusicLibrarySongs: View {
         return availability.map { !$0.contains(item.id) } ?? false
     }
 
-    private func songRow(_ item: CatalogItem, files: MusicLibraryFileLocations?, availability: Set<String>?) -> some View {
+    private func songRow(_ item: CatalogItem, index: Int, files: MusicLibraryFileLocations?, availability: Set<String>?) -> some View {
         let missing = isMissing(item, availability: availability)
         // 格式徽标取存储文件名后缀：MusicLibraryAudio.File.name 恒以魔数嗅探出的格式结尾。
         let format = files?.audio.pathExtension.uppercased()
@@ -168,7 +183,7 @@ private struct MusicLibrarySongs: View {
                 MusicArtwork(item: item, cachedFile: files?.artwork, size: 48)
             }
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.title).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                MusicSongTitle(item: item)
                 Text([detail, format].compactMap { $0 }.joined(separator: " · "))
                     .font(.subheadline).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -180,16 +195,13 @@ private struct MusicLibrarySongs: View {
             if missing { label.accessibilityElement(children: .combine) }
             else {
                 Button { play(item, songs.filter { !isMissing($0, availability: availability) }) } label: { label }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MusicPress())
                     .accessibilityLabel(format.map { "\(item.title)，\($0)" } ?? item.title)
                     .accessibilityValue(detail).accessibilityHint("播放歌曲")
             }
         }
-        .accessibilityFocused($focusedSong, equals: item.id)
-        .musicSongActions(item, library: store, play: {
-            play(item, songs.filter { !isMissing($0, availability: availability) })
-        }, didRemove: {
-            focusedSong = songs.first?.id
+        .musicSongActions(item, library: store, rowFocus: $focusedSong, didRemove: {
+            focusedSong = MusicNavigation.afterRemoval(at: index, in: songs)?.id ?? "library-empty"
         })
         return row
     }
@@ -216,7 +228,7 @@ struct AddSongToPlaylistScreen: View {
                             didAdd(to: playlist.name)
                         } catch { self.error = error.localizedDescription }
                     } label: {
-                        HStack {
+                        AdaptiveActionStack {
                             Text(playlist.name)
                             if contains { Spacer(); Label("已添加", systemImage: "checkmark") }
                         }
@@ -226,6 +238,7 @@ struct AddSongToPlaylistScreen: View {
             }
             MusicCreatePlaylistButton(store: store, item: item, created: didAdd)
         }
+        .musicForm()
         .navigationTitle("添加到歌单")
         .musicLibraryError($error)
         .miniPlayerInset()

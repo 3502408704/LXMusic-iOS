@@ -6,17 +6,22 @@ import SwiftUI
 /// 内容与播放条分别分组；源码声明次序本身不保证 VoiceOver 导航顺序。
 struct MiniPlayerInsetModifier: ViewModifier {
     @EnvironmentObject var session: MusicSession
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     func body(content: Content) -> some View {
         content
             .accessibilityElement(children: .contain)
             .accessibilitySortPriority(1)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-            if session.pending != nil || session.playing != nil {
-                MusicMiniPlayer(session: session, player: session.player)
-                    .accessibilitySortPriority(0)
+                let visible = session.pending != nil || session.playing != nil
+                Group {
+                    if visible {
+                        MusicMiniPlayer(session: session, player: session.player)
+                            .accessibilitySortPriority(0)
+                            .transition(reduced ? .identity : .move(edge: .bottom).combined(with: .opacity))
+                    }
+                }.animation(reduced ? nil : .easeOut(duration: 0.26), value: visible)
             }
-        }
         .accessibilityElement(children: .contain)
     }
 }

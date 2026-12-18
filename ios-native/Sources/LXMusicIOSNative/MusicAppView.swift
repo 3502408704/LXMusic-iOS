@@ -268,7 +268,7 @@ final class MusicSession: ObservableObject {
         artworkRequestID = requestID
         // Bound the transfer and downsample off the main actor before touching UI state.
         artworkRequest = Task.detached(priority: .utility) { [weak self] in
-            let decoded = await Self.loadNowPlayingArtwork(item, localURL: localURL)
+            let decoded = await Self.loadArtwork(item, localURL: localURL, remoteURL: item.artwork)
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self, self.artworkRequestID == requestID else { return }
@@ -281,13 +281,23 @@ final class MusicSession: ObservableObject {
         }
     }
 
-    nonisolated private static func loadNowPlayingArtwork(_ item: CatalogItem, localURL: URL?) async -> MusicDecodedArtwork? {
-        if let localURL, let decoded = MusicDecodedArtwork.decode(localURL, maxPixelSize: 1024) { return decoded }
+    func featuredArtwork(for item: CatalogItem, localURL: URL?) async -> MusicDecodedArtwork? {
+        let key = "\(item.id)|\(item.artwork?.absoluteString ?? "")|\(localURL?.path ?? "")"
+        if artworkRequestKey == key { await artworkRequest?.value }
+        guard !Task.isCancelled else { return nil }
+        if let cached = artworkCache.object(forKey: key as NSString) { return cached }
+        return await Self.loadArtwork(item, localURL: localURL, remoteURL: item.artwork)
+    }
+
+    nonisolated static func loadArtwork(_ item: CatalogItem?, localURL: URL?, remoteURL: URL?) async -> MusicDecodedArtwork? {
+        if let localURL, let decoded = await MusicLocalArtworkCache.shared.load(localURL, maxPixelSize: 1024) { return decoded }
         var attempted: URL?
         for fallback in [false, true] {
-            guard !Task.isCancelled,
-                  let url = await MusicArtworkResolver.shared.url(for: item, ignoringExisting: fallback),
-                  url != attempted else { continue }
+            guard !Task.isCancelled else { return nil }
+            let candidate: URL?
+            if let item { candidate = await MusicArtworkResolver.shared.url(for: item, ignoringExisting: fallback) }
+            else { candidate = remoteURL.flatMap { catalogArtwork($0.absoluteString) } }
+            guard let url = candidate, url != attempted else { continue }
             attempted = url
             if let (data, http) = try? await MusicScriptHTTP.fetch(
                 MusicScriptHTTP.defaultRequest(url, timeout: 20), session: .shared, limit: 16 * 1024 * 1024),
@@ -714,7 +724,6 @@ final class MusicSession: ObservableObject {
         playbackRequested = false
         playbackError = message
         error = message
-        SystemAccessibilityAnnouncer().announce(message)
     }
 
     func togglePlayback() {
@@ -825,6 +834,19 @@ final class MusicSession: ObservableObject {
         SystemAccessibilityAnnouncer().announce("已加入下载队列：\(item.title)")
     }
 
+    func addPlaylistToLibrary(_ id: UUID) throws {
+        let playlist = try library.addPlaylistToLibrary(id)
+        var official = 0
+        for item in playlist.songs where !item.key.hasPrefix("local:") {
+            if preferences.usesOfficialPlayback(for: item) { official += 1; continue }
+            if library.downloadTitle(for: item, quality: preferences.downloadQuality) != nil {
+                albums.downloads.enqueue(item, quality: preferences.downloadQuality)
+            }
+        }
+        SystemAccessibilityAnnouncer().announce("已添加歌单到资料库：\(playlist.name)")
+        if official > 0 { error = "\(official) 首歌曲需前往 Apple Music 下载。" }
+    }
+
     /// 播放页取词（T5 四级优先链，决策纯函数见 LyricSource.resolve）：
     /// 持久化 .lrc（下载过的歌离线命中）→ 本地文件内嵌 → 音源脚本 → 在线内置站点。
     /// 前两级就地取值（持久化为小文本同步读，内嵌沿用 AVURLAsset 元数据读取；
@@ -875,7 +897,7 @@ final class MusicSession: ObservableObject {
 
     /// 播放页逐字歌词（T9/FR-033 双通道决策，优先级纯逻辑见 KaraokeSource.resolve）：
     /// 脚本 lyric 回包的 lxlyric 字段优先（官方预留通道，任意站点可用），原生直连兜底
-    /// （网易 yrc / QQ qrc / 酷狗 kwlrc，解密链见 KaraokeDecryptor）。
+    /// （网易 yrc / QQ qrc / 酷狗及汽水 kwlrc，解密链见 KaraokeDecryptor）。
     /// 双通道皆未命中返回 nil（覆盖层回退既有逐行高亮）。命中/未命中/失败都按 item.id
     /// 缓存（KaraokeLyricsCache），打开覆盖层不反复探测；关页取消不落缓存，重开再试。
     func karaokeLyrics(for item: CatalogItem) async -> KaraokeLyrics? {
@@ -904,13 +926,13 @@ final class MusicSession: ObservableObject {
         }
     }
 
-    /// 原生直连通道：按站点取字级原文并解析（网易 yrc / QQ qrc / 酷狗 kwlrc）；其余
+    /// 原生直连通道：按站点取字级原文并解析（网易 yrc / QQ qrc / 酷狗及汽水 kwlrc）；其余
     /// 站点或解析失败 = 未命中 → 上层回退逐行。
     private func nativeWordLyric(_ item: CatalogItem) -> KaraokeSource.Fetch {
         {
             let text = try await BuiltinLyrics().wordLyric(for: item)
             let lyrics: KaraokeLyrics? = switch item.site {
-            case .kg: KaraokeLyrics.parse(kwlrc: text)
+            case .kg, .qs: KaraokeLyrics.parse(kwlrc: text)
             case .tx: KaraokeLyrics.parse(qrc: text)
             case .wy: KaraokeLyrics.parse(yrc: text)
             case .kw, .mg, .am: nil
@@ -918,6 +940,25 @@ final class MusicSession: ObservableObject {
             guard let lyrics else { throw NativeCatalogError.malformed }
             return lyrics
         }
+    }
+}
+
+/// 只在当前层呈现一次系统错误提示，由系统聚焦和朗读。
+private struct SessionAlert: ViewModifier {
+    @ObservedObject var session: MusicSession
+    let inPanel: Bool
+
+    func body(content: Content) -> some View {
+        let playback = session.error != nil && session.error == session.playbackError
+        content.alert(playback ? "播放失败" : "操作失败", isPresented: Binding(
+            get: { session.error != nil && (session.panel != nil) == inPanel },
+            set: { if !$0 { session.error = nil } }
+        )) {
+            if playback, session.scripts.enabledScripts.isEmpty, !inPanel {
+                Button("音源管理") { session.error = nil; session.panel = .scripts }
+            }
+            Button("好", role: .cancel) { session.error = nil }
+        } message: { Text(session.error ?? "") }
     }
 }
 
@@ -929,7 +970,8 @@ struct MusicAppView: View {
 
     var body: some View {
         tabs
-        .tint(Color(uiColor: .systemPink))
+        .tint(Color.musicAccent)
+        .environment(\.defaultMinListRowHeight, 48)
         .preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
         .transaction { if reduceMotion { $0.animation = nil; $0.disablesAnimations = true } }
         .environmentObject(session)
@@ -954,14 +996,10 @@ struct MusicAppView: View {
                 }.toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("关闭") { session.panel = nil } }
                 }
-            }.navigationViewStyle(.stack).environmentObject(session).environmentObject(session.preferences)
+            }.navigationViewStyle(.stack).tint(Color.musicAccent).environmentObject(session).environmentObject(session.preferences)
+                .modifier(SessionAlert(session: session, inPanel: true))
         }
-        .alert("播放失败", isPresented: Binding(get: { session.error != nil }, set: { if !$0 { session.error = nil } })) {
-            if session.scripts.enabledScripts.isEmpty && session.panel == nil {
-                Button("音源管理") { session.error = nil; session.panel = .scripts }
-            }
-            Button("好", role: .cancel) { session.error = nil }
-        } message: { Text(session.error ?? "") }
+        .modifier(SessionAlert(session: session, inPanel: false))
         // BR-008（T1）：脚本 updateAlert 呈现——门控在 store 入队处收口；队首弹出后呈现下一个。
         .alert(item: Binding(
             get: { session.scripts.pendingUpdateAlerts.first },
@@ -1023,7 +1061,7 @@ struct MusicArtwork: View {
     var body: some View {
         Color(uiColor: .secondarySystemFill).aspectRatio(1, contentMode: .fit).overlay {
             ZStack {
-                Image(systemName: item.kind == .artist ? "person.fill" : "music.note").foregroundStyle(.secondary)
+                Image(systemName: item.kind == .artist ? "person.fill" : "music.note").foregroundStyle(Color.musicDetail)
                 if showArtwork {
                     if let cachedFile {
                         MusicCachedArtwork(localURL: cachedFile, fallbackURL: item.artwork, fallbackItem: item,
@@ -1033,7 +1071,7 @@ struct MusicArtwork: View {
                     }
                 }
             }
-        }.frame(width: size, height: size).clipShape(RoundedRectangle(cornerRadius: 6)).accessibilityHidden(true)
+        }.frame(width: size, height: size).musicCover(radius: size == nil ? 16 : 8)
     }
 }
 
@@ -1044,49 +1082,71 @@ struct MusicMiniPlayer: View {
     @State private var playbackState: PlaybackState = .stopped
     @Environment(\.sizeCategory) private var size
     @AccessibilityFocusState private var titleFocused: Bool
+    @Environment(\.isPresented) private var presented
     @State private var returnToTitle = false
+    @State private var nestedPlayer = false
     private var item: CatalogItem? { session.pending ?? session.playing }
 
     var body: some View {
-        AdaptiveActionStack(spacing: 4) {
-            if let item {
-                Button { returnToTitle = true; session.panel = .player } label: {
-                    HStack(spacing: 8) {
-                        if !size.isAccessibilityCategory {
-                            MusicArtwork(item: item, cachedFile: session.library.artworkLocation(for: item), size: 36)
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.title).font(.headline).lineLimit(1)
-                            if !item.subtitle.isEmpty && !size.isAccessibilityCategory {
-                                Text(item.subtitle).font(.caption).foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                    .accessibilityLabel([item.title, item.subtitle].filter { !$0.isEmpty }.joined(separator: "，"))
-                    .accessibilityValue(session.pending == nil ? playbackState.accessibilityState : "正在载入")
-                    .accessibilityHint("打开播放页")
-                    .accessibilityFocused($titleFocused)
-                    .accessibilitySortPriority(3)
+        VStack(spacing: 0) {
+            AdaptiveActionStack(spacing: 4) {
+                if let item {
+                    if size.isAccessibilityCategory {
+                        ScrollView { titleButton(item) }.frame(height: 104)
+                    } else {
+                        titleButton(item)
+                    }
+                }
+                HStack(spacing: 0) {
+                    TransportButton(session: session, player: player)
+                        .accessibilitySortPriority(2)
+                    skipButton(1, session: session)
+                        .accessibilitySortPriority(1)
+                }
             }
-            HStack(spacing: 0) {
-                TransportButton(session: session, player: player)
-                    .accessibilitySortPriority(2)
-                skipButton(1, session: session)
-                    .accessibilitySortPriority(1)
-            }
-        }.padding(.horizontal, 10).padding(.vertical, 3)
+            PlaybackSeekSlider(session: session, player: player)
+        }.padding(.horizontal, 10).padding(.vertical, 8)
             .modifier(MusicMiniPlayerSurface())
             .accessibilityElement(children: .contain)
             .accessibilityLabel("迷你播放器")
             .onReceive(player.$state.removeDuplicates()) { playbackState = $0 }
             .accessibilityAction(.magicTap) { session.togglePlayback() }
+            .sheet(isPresented: $nestedPlayer, onDismiss: { titleFocused = true }) {
+                NavigationView {
+                    PlayerScreen(session: session, player: player)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { nestedPlayer = false } } }
+                }.navigationViewStyle(.stack)
+            }
             .onChange(of: session.panel?.id) { panel in
                 if panel == nil && returnToTitle, item != nil {
                     returnToTitle = false; titleFocused = true
                 }
             }
+    }
+
+    private func titleButton(_ item: CatalogItem) -> some View {
+        Button {
+            if session.panel != nil || presented { nestedPlayer = true }
+            else { returnToTitle = true; session.panel = .player }
+        } label: {
+            HStack(spacing: 10) {
+                if !size.isAccessibilityCategory {
+                    MusicArtwork(item: item, cachedFile: session.library.artworkLocation(for: item), size: 44)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title).font(.headline).lineLimit(size.isAccessibilityCategory ? nil : 1)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !item.subtitle.isEmpty && !size.isAccessibilityCategory {
+                        Text(item.subtitle).font(.subheadline).foregroundStyle(Color.musicDetail).lineLimit(1)
+                    }
+                }
+            }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(MusicPress())
+            .accessibilityLabel([item.title, item.subtitle].filter { !$0.isEmpty }.joined(separator: "，"))
+            .accessibilityValue(session.pending == nil ? playbackState.accessibilityState : "正在载入")
+            .accessibilityHint("打开播放页")
+            .accessibilityFocused($titleFocused)
+            .accessibilitySortPriority(3)
     }
 }
 
@@ -1100,17 +1160,22 @@ private struct TransportButton: View {
     @ObservedObject var session: MusicSession
     let player: NativePlaybackEngine
     @State private var playbackState: PlaybackState = .stopped
-    /// 播放页放大档（T3 Apple Music 版式：播放/暂停居中且明显更大）；
-    /// 迷你播放条走默认尺寸，零改动。
+    @Environment(\.accessibilityReduceMotion) private var reduced
     var prominent = false
     var body: some View {
         let busy = session.pending != nil
         let active = playbackState == .playing || playbackState == .buffering
         Button { session.togglePlayback() } label: {
-            Image(systemName: busy ? "xmark" : (active ? "pause.fill" : "play.fill"))
-                .font(prominent ? .system(size: 44) : .title2)
-                .frame(minWidth: 48, minHeight: 48)
-        }.disabled(session.pending == nil && session.playing == nil)
+            let symbol = busy ? "xmark" : (active ? "pause.fill" : "play.fill")
+            Image(systemName: symbol)
+                .font(.system(size: prominent ? 30 : 22, weight: .semibold))
+                .id(symbol).transition(.opacity)
+                .frame(width: prominent ? 68 : 48, height: prominent ? 68 : 48)
+                .foregroundStyle(prominent ? Color(uiColor: .systemBackground) : Color.primary)
+                .background(prominent ? Color.primary : Color.clear, in: Circle())
+                .contentShape(Rectangle())
+                .animation(reduced ? nil : .easeInOut(duration: 0.20), value: symbol)
+        }.buttonStyle(MusicPress()).disabled(session.pending == nil && session.playing == nil)
             .accessibilityLabel(busy ? "取消载入" : (active ? "暂停" : "播放"))
             .onReceive(player.$state.removeDuplicates()) { playbackState = $0 }
     }
@@ -1118,8 +1183,10 @@ private struct TransportButton: View {
 
 @MainActor private func skipButton(_ direction: Int, session: MusicSession) -> some View {
     Button { session.skip(direction) } label: {
-        Image(systemName: direction > 0 ? "forward.end.fill" : "backward.end.fill").frame(minWidth: 44, minHeight: 44)
-    }.disabled(session.adjacent(direction) == nil).accessibilityLabel(direction > 0 ? "下一首" : "上一首")
+        Image(systemName: direction > 0 ? "forward.end.fill" : "backward.end.fill")
+            .font(.system(size: 21, weight: .semibold)).foregroundStyle(.primary)
+            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+    }.buttonStyle(MusicPress()).disabled(session.adjacent(direction) == nil).accessibilityLabel(direction > 0 ? "下一首" : "上一首")
 }
 
 /// 歌词状态由稳定的播放页持有，仅内容区与开关观察它。
@@ -1132,6 +1199,7 @@ struct PlayerScreen: View {
     @ObservedObject var session: MusicSession
     let player: NativePlaybackEngine
     @AppStorage("music.playMode") private var playMode = "list"
+    @Namespace private var regions
     @State private var lyricsBridge = LyricsVisibilityBridge()
     @State private var sharingFile: URL?
     @AccessibilityFocusState private var optionsFocused: Bool
@@ -1139,16 +1207,24 @@ struct PlayerScreen: View {
     var body: some View {
         GeometryReader { geometry in
             if let item = currentItem {
-                VStack(spacing: 0) {
-                    PlayerContentArea(session: session, player: player, item: item, lyricsBridge: lyricsBridge)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .accessibilitySortPriority(1)
-                    Divider().accessibilityHidden(true)
-                    PlayerControlsRegion(session: session, player: player, item: item, lyrics: lyricsBridge,
-                                         maximumHeight: geometry.size.height * 0.55)
-                        .accessibilitySortPriority(0)
+                MusicFeaturedArtwork(artwork: item.artwork, cachedFile: session.library.artworkLocation(for: item), song: item) { cover in
+                    VStack(spacing: 0) {
+                        PlayerContentArea(session: session, player: player, item: item, lyricsBridge: lyricsBridge, cover: cover, regions: regions)
+                            .frame(maxWidth: 680, maxHeight: .infinity)
+                            .accessibilitySortPriority(1)
+                        PlayerControlsRegion(session: session, player: player, item: item, lyrics: lyricsBridge,
+                                             maximumHeight: geometry.size.height * 0.55, regions: regions)
+                            .accessibilitySortPriority(0)
+                    }
+                    .accessibilityElement(children: .contain)
                 }
-                .accessibilityElement(children: .contain)
+                .accessibilityRotor("播放区域") {
+                    AccessibilityRotorEntry("曲目信息", id: "track", in: regions)
+                    AccessibilityRotorEntry("播放控制", id: "transport", in: regions)
+                    AccessibilityRotorEntry("歌词开关", id: "lyrics", in: regions)
+                }
+            } else if let failure = session.playbackError {
+                ScrollView { Text(failure).padding(24) }
             }
         }
         .navigationTitle("正在播放")
@@ -1223,27 +1299,47 @@ private struct PlayerContentArea: View {
     let player: NativePlaybackEngine
     let item: CatalogItem
     @ObservedObject var lyricsBridge: LyricsVisibilityBridge
+    let cover: UIImage?
+    let regions: Namespace.ID
+    @State private var previousID: String?
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.sizeCategory) private var size
 
     var body: some View {
         Group {
             if lyricsBridge.isVisible {
-                LyricsArea(session: session, player: player, item: item, onClose: { lyricsBridge.isVisible = false })
+                LyricsArea(session: session, player: player, item: item, regions: regions, onClose: { lyricsBridge.isVisible = false }).transition(.opacity)
             } else {
                 ScrollView { metadata }
                     .accessibilityElement(children: .contain)
-                    .accessibilityLabel("曲目信息")
+                    .accessibilityLabel("曲目信息").transition(.opacity)
             }
-        }
+        }.animation(reduced ? nil : .easeInOut(duration: 0.22), value: lyricsBridge.isVisible)
+        .onAppear { previousID = item.id }
+        .onChange(of: item.id) { previousID = $0 }
+    }
+
+    private var coverTransition: AnyTransition {
+        guard previousID != item.id else { return .opacity }
+        let shift = MusicNavigation.coverOffset(
+            from: session.activeQueue.firstIndex { $0.id == previousID },
+            to: session.activeQueue.firstIndex { $0.id == item.id }, reduceMotion: reduced)
+        return .asymmetric(insertion: .offset(x: shift).combined(with: .opacity), removal: .opacity)
     }
 
     private var metadata: some View {
         VStack(spacing: 16) {
-            MusicArtwork(item: item, cachedFile: session.library.artworkLocation(for: item), size: nil)
-                .frame(maxWidth: size.isAccessibilityCategory ? 96 : 300)
+            Color.clear.aspectRatio(1, contentMode: .fit)
+                .frame(maxWidth: size.isAccessibilityCategory ? 96 : 320)
+                .overlay(GeometryReader { proxy in
+                    MusicHeroCover(image: cover, width: proxy.size.width)
+                        .id(item.id).transition(coverTransition)
+                        .animation(reduced ? nil : .easeInOut(duration: 0.30), value: item.id)
+                }).accessibilityHidden(true)
             Text(item.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                .accessibilityRotorEntry(id: "track", in: regions)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-            Text(item.subtitle).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Text(item.subtitle).font(.headline).foregroundStyle(Color.musicDetail).multilineTextAlignment(.center)
             PlaybackStatusArea(session: session, player: player)
         }.padding(24).frame(maxWidth: .infinity)
     }
@@ -1279,12 +1375,12 @@ private struct PlaybackQualityBadgeView: View {
     var body: some View {
         Button { showingDetails = true } label: {
             Text(verbatim: label)
-                .font(.caption.weight(.medium))
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(Capsule().fill(Color(uiColor: .secondarySystemFill)))
-                .frame(minHeight: 44)
+                .font(.caption.weight(.semibold)).foregroundStyle(.primary)
+                .padding(.horizontal, 12).padding(.vertical, 5)
+                .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MusicPress())
         .onReceive(session.player.$audioDiagnostics.map(\.officialQuality).removeDuplicates()) { officialQuality = $0 }
         .accessibilityLabel("音质 \(label)")
         .accessibilityHint("查看音轨参数和当前输出")
@@ -1307,7 +1403,7 @@ private struct PlaybackStatusArea: View {
     @ViewBuilder var body: some View {
         Group {
             if session.pending != nil || playbackState == .buffering { ProgressView("正在载入") }
-            if let error = session.playbackError { Text(error).foregroundStyle(.secondary) }
+            if let error = session.playbackError { Text(error).foregroundStyle(Color.musicDetail) }
         }.onReceive(player.$state.removeDuplicates()) { playbackState = $0 }
     }
 }
@@ -1328,11 +1424,12 @@ private struct PlayerControlsRegion: View {
     let item: CatalogItem
     let lyrics: LyricsVisibilityBridge
     let maximumHeight: CGFloat
+    let regions: Namespace.ID
     @State private var contentHeight: CGFloat?
 
     var body: some View {
         ScrollView {
-            TransportArea(session: session, player: player, item: item, lyrics: lyrics)
+            TransportArea(session: session, player: player, item: item, lyrics: lyrics, regions: regions)
                 .padding(.horizontal, 24).padding(.vertical, 12)
                 .frame(maxWidth: 600).frame(maxWidth: .infinity)
                 .background(GeometryReader { geometry in
@@ -1343,7 +1440,6 @@ private struct PlayerControlsRegion: View {
         .onPreferenceChange(PlayerControlHeightKey.self) { height in
             if height > 0, contentHeight != height { contentHeight = height }
         }
-        .background(Color(uiColor: .systemBackground))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("播放控制")
     }
@@ -1356,7 +1452,8 @@ private struct TransportArea: View {
     @AccessibilityFocusState private var queueFocused: Bool
     /// 进度行音质徽标的数据源（封面/歌名所在条目）。
     let item: CatalogItem
-    let lyrics: LyricsVisibilityBridge
+    @ObservedObject var lyrics: LyricsVisibilityBridge
+    let regions: Namespace.ID
 
     /// 定时状态收敛成控制区末尾的一行小字，无内容时不显示。
     private var statusHint: String? {
@@ -1366,20 +1463,22 @@ private struct TransportArea: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 8) {
             // ① 进度条行：解析中或 duration≤0 时整行不显示（沿用既有显示条件）。
             PlaybackProgressArea(session: session, player: player, item: item)
             // ② 传输三键行：播放/暂停居中且明显更大。
-            HStack(spacing: 20) {
+            HStack(spacing: 32) {
                 skipButton(-1, session: session)
                 TransportButton(session: session, player: player, prominent: true)
+                    .accessibilityRotorEntry(id: "transport", in: regions)
                 skipButton(1, session: session)
             }
             // ③ 系统音量条：两端 speaker 小图标，拖动即时控制系统音量。
             volumeRow
             // ④ 底部行：歌词 / AirPlay 输出（居中，复用现有 AirPlayPicker）/ 待播清单。
             bottomRow
-            if let hint = statusHint { Text(hint).font(.caption).foregroundStyle(.secondary) }
+            if lyrics.isVisible { PlaybackStatusArea(session: session, player: player) }
+            if let hint = statusHint { Text(hint).font(.caption).foregroundStyle(Color.musicDetail) }
         }
     }
 
@@ -1389,14 +1488,14 @@ private struct TransportArea: View {
         HStack(spacing: 12) {
             Image(systemName: "speaker.wave.1")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.musicDetail)
                 .accessibilityHidden(true)
             // 限定宿主高度，保留系统滑块尺寸与命中行为。
             SystemVolumeSlider()
                 .frame(height: 44)
             Image(systemName: "speaker.wave.3")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.musicDetail)
                 .accessibilityHidden(true)
         }
     }
@@ -1406,12 +1505,13 @@ private struct TransportArea: View {
     private var bottomRow: some View {
         HStack(spacing: 0) {
             LyricsToggleButton(visibility: lyrics)
+                .accessibilityRotorEntry(id: "lyrics", in: regions)
             Spacer()
             AirPlayPicker().frame(width: 48, height: 48)
             Spacer()
             Button { showingQueue = true } label: {
                 Image(systemName: "list.bullet")
-                    .font(.title2)
+                    .font(.system(size: 22, weight: .medium))
                     .frame(minWidth: 44, minHeight: 44)
             }
             .accessibilityLabel("待播清单")
@@ -1434,8 +1534,8 @@ private struct LyricsToggleButton: View {
     var body: some View {
         Button { visibility.isVisible.toggle() } label: {
             Image(systemName: visibility.isVisible ? "quote.bubble.fill" : "quote.bubble")
-                .font(.title2)
-                .foregroundStyle(visibility.isVisible ? Color.accentColor : Color.secondary)
+                .font(.system(size: 22, weight: .medium))
+                .foregroundStyle(visibility.isVisible ? Color.musicAccent : Color.musicDetail)
                 .frame(minWidth: 44, minHeight: 44)
         }
         .accessibilityLabel("歌词")
@@ -1448,6 +1548,20 @@ private struct LyricsToggleButton: View {
 }
 
 /// Only this part of the control region observes periodic playback position updates.
+private struct PlaybackSeekSlider: View {
+    @ObservedObject var session: MusicSession
+    @ObservedObject var player: NativePlaybackEngine
+
+    var body: some View {
+        if session.pending == nil && player.duration.isFinite && player.duration > 0 {
+            Slider(value: Binding(get: { max(0, min(player.position, player.duration)) }, set: session.seek), in: 0...player.duration)
+                .frame(minHeight: 44)
+                .accessibilityLabel("播放进度")
+                .accessibilityValue(playbackProgressAccessibilityValue(position: player.position, duration: player.duration))
+        }
+    }
+}
+
 private struct PlaybackProgressArea: View {
     @ObservedObject var session: MusicSession
     @ObservedObject var player: NativePlaybackEngine
@@ -1457,10 +1571,7 @@ private struct PlaybackProgressArea: View {
     var body: some View {
         if session.pending == nil && player.duration > 0 {
             VStack(spacing: 4) {
-                Slider(value: Binding(get: { min(player.position, player.duration) }, set: session.seek), in: 0...player.duration)
-                    .frame(minHeight: 44)
-                    .accessibilityLabel("播放进度")
-                    .accessibilityValue(playbackProgressAccessibilityValue(position: player.position, duration: player.duration))
+                PlaybackSeekSlider(session: session, player: player)
                 AdaptiveActionStack(spacing: 4) {
                     Text(verbatim: formatPlaybackTime(player.position))
                         .accessibilityHidden(true)
@@ -1470,7 +1581,7 @@ private struct PlaybackProgressArea: View {
                     Text(verbatim: formatRemainingPlaybackTime(position: player.position, duration: player.duration))
                         .accessibilityHidden(true)
                 }
-                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .font(.caption.monospacedDigit()).foregroundStyle(Color.musicDetail)
             }
         }
     }

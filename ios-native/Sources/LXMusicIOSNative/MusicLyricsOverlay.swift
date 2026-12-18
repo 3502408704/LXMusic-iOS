@@ -9,6 +9,7 @@ struct LyricsArea: View {
     @ObservedObject var session: MusicSession
     let player: NativePlaybackEngine
     let item: CatalogItem
+    let regions: Namespace.ID
     /// 覆盖层关闭控件回调（PlayerScreen 传入收起覆盖层）。
     var onClose: (() -> Void)? = nil
     @State private var lyricLines: [BuiltinLyrics.LyricLine] = []
@@ -22,15 +23,19 @@ struct LyricsArea: View {
     @State private var karaokeTimeline: KaraokeTimeline?
     /// 播放进度插值（字级点亮驱动）：随 player.$position 逐拍更新。
     @State private var playbackPosition: Double = 0
+    @Environment(\.sizeCategory) private var size
     @AccessibilityFocusState private var focusedLyric: Int?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
 
     var body: some View {
         Group {
             // 占位态（载入/暂无歌词）不进滚动容器，撑满覆盖层居中显示。
             if lyricLines.isEmpty {
-                placeholder
+                if size.isAccessibilityCategory {
+                    ScrollView { trackHeading.padding(); placeholder }
+                } else { placeholder }
             } else {
                 ScrollView {
                     ScrollViewReader { proxy in
@@ -38,7 +43,7 @@ struct LyricsArea: View {
                             // 滚动分支首次出现（载入完成/切歌重建）即定位到当前行（无动画）；
                             // 行集变化经占位态重建必然先过 onAppear，onChange 兜底行集原位更新。
                             .onAppear {
-                                guard !voiceOver, followsPlayback, let index = currentLyricIndex else { return }
+                                guard !voiceOver, !switchControl, followsPlayback, let index = currentLyricIndex else { return }
                                 proxy.scrollTo("lyric\(index)", anchor: .center)
                             }
                             .onChange(of: scrollRequest) { _ in
@@ -51,11 +56,11 @@ struct LyricsArea: View {
                                 }
                             }
                             .onChange(of: currentLyricIndex) { index in
-                                guard let index, !voiceOver, followsPlayback else { return }
+                                guard let index, !voiceOver, !switchControl, followsPlayback else { return }
                                 if reduceMotion {
                                     proxy.scrollTo("lyric\(index)", anchor: .center)
                                 } else {
-                                    withAnimation(.easeInOut) { proxy.scrollTo("lyric\(index)", anchor: .center) }
+                                    withAnimation(.easeInOut(duration: 0.32)) { proxy.scrollTo("lyric\(index)", anchor: .center) }
                                 }
                             }
                     }
@@ -78,17 +83,17 @@ struct LyricsArea: View {
                                 session.lyricOffsetSeconds = LyricSource.clampedLyricOffset(session.lyricOffsetSeconds + 0.5)
                             }
                         }
-                        Button("定位当前歌词") { followsPlayback = true; scrollRequest += 1 }
+                        Button("定位当前歌词") { followsPlayback = true; scrollRequest += 1 }.disabled(currentLyricIndex == nil)
                     } label: {
                         Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44)
                     }
                     .accessibilityLabel("歌词选项")
                     .accessibilityValue(offsetDescription)
-                    Spacer()
+                    if size.isAccessibilityCategory { Spacer() } else { trackHeading }
                     Button(action: onClose) {
                         Image(systemName: "xmark.circle.fill")
                             .font(.title2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.musicDetail)
                             .frame(minWidth: 44, minHeight: 44)
                     }
                     .accessibilityLabel("关闭歌词")
@@ -98,7 +103,7 @@ struct LyricsArea: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("歌词")
         .onReceive(player.$position) { position in
-            playbackPosition = position
+            if !voiceOver, karaokeTimeline != nil { playbackPosition = position }
             let next = session.playing?.id == item.id ? timeline.index(at: position) : nil
             if currentLyricIndex != next { currentLyricIndex = next }
         }
@@ -126,6 +131,7 @@ struct LyricsArea: View {
                 if let karaoke = await session.karaokeLyrics(for: item) {
                     guard !Task.isCancelled else { return }
                     let offset = session.lyricOffsetSeconds
+                    playbackPosition = player.position
                     karaokeTimeline = KaraokeTimeline(offset == 0 ? karaoke.lines : karaoke.lines.map { line in
                         KaraokeLine(start: line.start - offset, end: line.end - offset, text: line.text,
                                     words: line.words.map { KaraokeWord(start: $0.start - offset, end: $0.end - offset, word: $0.word) },
@@ -154,10 +160,24 @@ struct LyricsArea: View {
 
     // MARK: 同步歌词（Apple Music 式：随播放高亮、点击跳转、不带时间戳）
 
+    private var trackHeading: some View {
+        VStack(spacing: 2) {
+            Text(item.title).font(.headline).lineLimit(size.isAccessibilityCategory ? nil : 2)
+            if !item.subtitle.isEmpty {
+                Text(item.subtitle).font(.subheadline).foregroundStyle(Color.musicDetail)
+                    .lineLimit(size.isAccessibilityCategory ? nil : 1)
+            }
+        }
+        .multilineTextAlignment(.center).frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+        .accessibilityRotorEntry(id: "track", in: regions)
+        .accessibilityLabel([item.title, item.subtitle].filter { !$0.isEmpty }.joined(separator: "，"))
+    }
+
     private var placeholder: some View {
         Group {
             if lyricsUnavailable {
-                Text("暂无歌词").font(.subheadline).foregroundStyle(.secondary)
+                Text("暂无歌词").font(.subheadline).foregroundStyle(Color.musicDetail)
             } else {
                 ProgressView("正在载入歌词")
             }
@@ -166,11 +186,12 @@ struct LyricsArea: View {
     }
 
     private var lyricSection: some View {
-        LazyVStack(alignment: .leading, spacing: 10) {
+        LazyVStack(alignment: .leading, spacing: 12) {
+            if size.isAccessibilityCategory { trackHeading }
             ForEach(lyricLines.indices, id: \.self) { index in
                 self.lyricRow(lyricLines[index], at: index)
             }
-        }.padding().frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(.horizontal, 24).padding(.vertical, 16).frame(maxWidth: 680, alignment: .leading)
     }
 
     @ViewBuilder
@@ -182,47 +203,56 @@ struct LyricsArea: View {
             karaokeTimeline?.rowHighlight(for: line, isCurrent: isCurrent, voiceOver: voiceOver) { karaokeLine } else { nil }
         if let time = line.time {
             Button { session.seek(time) } label: {
-                if let karaoke {
-                    karaokeLabel(karaoke)
-                } else {
-                    lyricLabel(line.text, isCurrent: isCurrent)
-                }
-            }.buttonStyle(.plain)
+                MusicLyricText(text: line.text, current: isCurrent, karaoke: karaoke, position: isCurrent ? playbackPosition : 0)
+            }.buttonStyle(MusicPress())
                 .id("lyric\(index)")
                 .accessibilityLabel(line.text)
                 .accessibilityHint("跳转到这句歌词")
                 .accessibilityAddTraits(isCurrent ? .isSelected : [])
                 .accessibilityFocused($focusedLyric, equals: index)
         } else {
-            lyricLabel(line.text, isCurrent: false)
+            MusicLyricText(text: line.text, current: false, karaoke: nil, position: 0)
                 .id("lyric\(index)")
                 .accessibilityLabel(line.text)
         }
     }
 
-    private func lyricLabel(_ text: String, isCurrent: Bool) -> some View {
-        Text(verbatim: text)
-            .font(isCurrent ? .body.bold() : .body)
-            .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
+}
+
+struct MusicLyricText: View {
+    let text: String
+    let current: Bool
+    let karaoke: KaraokeLine?
+    let position: Double
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private var line: Text {
+        guard let karaoke else {
+            return Text(verbatim: text).foregroundColor(current ? .primary : .musicDetail)
+        }
+        var result = Text(verbatim: "")
+        for (word, lit) in zip(karaoke.words, karaoke.litFlags(at: position)) {
+            result = result + Text(verbatim: word.word)
+                .foregroundColor(lit ? .musicAccent : .musicDetail)
+                .underline(differentiate && lit)
+        }
+        return result
     }
 
-    /// 逐字行渲染（FR-034）：播放进度 ≥ 字起始即点亮（含演唱中的当前字），亮字沿用当前
-    /// 行强调样式、未亮字用非当前行弱化样式。进度经 onReceive(player.$position) 逐拍驱动，
-    /// 点行 seek 与拖动进度变化自然联动（同一 playbackPosition）；VoiceOver 由外层
-    /// accessibilityLabel 整行朗读，逐字样式不进朗读（FR-035）。
-    private func karaokeLabel(_ karaoke: KaraokeLine) -> some View {
-        let flags = karaoke.litFlags(at: playbackPosition)
-        var text = Text(verbatim: "")
-        for (word, lit) in zip(karaoke.words, flags) {
-            text = text + Text(verbatim: word.word)
-                .font(lit ? Font.body.bold() : Font.body)
-                .foregroundColor(lit ? Color.primary : Color.secondary)
-        }
-        return text
+    var body: some View {
+        line.font(.title3.weight(current ? .bold : .medium))
+            .multilineTextAlignment(.leading).lineSpacing(4)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .overlay(alignment: .leading) {
+                if current {
+                    Capsule().fill(Color.musicAccent).frame(width: 3).padding(.vertical, 8)
+                        .offset(x: -12).accessibilityHidden(true)
+                }
+            }
             .contentShape(Rectangle())
+            .animation(reduced ? nil : .easeOut(duration: 0.18), value: current)
     }
 }
 #endif

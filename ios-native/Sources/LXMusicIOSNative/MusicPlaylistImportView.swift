@@ -5,7 +5,7 @@ import SwiftUI
 /// 进度/结果呈现；完成后本地歌单列表出现同名副本（BR-005，免登录公开歌单）。
 @available(iOS 15, *)
 @MainActor
-struct MusicPlaylistImportView: View {
+struct MusicPlaylistImportSections: View {
     @StateObject private var model: MusicPlaylistImportModel
 
     init(catalog: NativeCatalog, store: MusicLibraryStore) {
@@ -13,14 +13,12 @@ struct MusicPlaylistImportView: View {
     }
 
     var body: some View {
-        List {
+        Group {
             Section("粘贴链接") {
                 TextField("QQ/网易云歌单链接或口令", text: $model.linkText)
                     .accessibilityLabel("歌单分享链接")
                     .accessibilityHint("粘贴 QQ 音乐或网易云音乐的公开歌单分享链接或口令")
                     .disabled(model.importing)
-                Text("支持 QQ 音乐、网易云音乐公开歌单；导入后生成本地歌单副本。")
-                    .font(.footnote).foregroundStyle(.secondary)
             }
             Section {
                 if model.importing {
@@ -30,13 +28,11 @@ struct MusicPlaylistImportView: View {
                 }
             } footer: {
                 if case let .done(message) = model.phase { Text(message).foregroundStyle(.primary) }
-                if case let .failed(message) = model.phase { Text(message).foregroundStyle(.secondary) }
-                if case .cancelled = model.phase { Text("已取消导入").foregroundStyle(.secondary) }
+                if case let .failed(message) = model.phase { Text(message).foregroundStyle(Color.musicDetail) }
+                if case .cancelled = model.phase { Text("已取消导入").foregroundStyle(Color.musicDetail) }
             }
         }
-        .navigationTitle("在线歌单")
         .onChange(of: model.phase) { phase in announce(phase) }
-        .miniPlayerInset()
     }
 
     private var importButton: some View {
@@ -45,8 +41,9 @@ struct MusicPlaylistImportView: View {
         } label: {
             Label("确认导入", systemImage: "square.and.arrow.down").frame(minHeight: 44, alignment: .leading)
         }
+        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
         .disabled(trimmed.isEmpty)
-        .accessibilityAction(named: "克隆到本地") { if !trimmed.isEmpty { model.startImport() } }
+        .musicAction("克隆到本地", when: !trimmed.isEmpty) { model.startImport() }
         .accessibilityHint("开始拉取歌单曲目，生成本地歌单副本")
     }
 
@@ -54,7 +51,7 @@ struct MusicPlaylistImportView: View {
         Group {
             HStack(spacing: 12) {
                 ProgressView()
-                Text(progressText).foregroundStyle(.secondary)
+                Text(progressText).foregroundStyle(Color.musicDetail)
             }.frame(minHeight: 44, alignment: .leading)
                 .accessibilityElement(children: .combine)
             Button(role: .destructive) {

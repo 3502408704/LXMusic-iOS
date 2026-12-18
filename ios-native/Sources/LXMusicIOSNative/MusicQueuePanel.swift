@@ -11,6 +11,11 @@ struct MusicQueuePanel: View {
     @ObservedObject var session: MusicSession
     @AppStorage("music.playMode") private var playMode = "list"
 
+    @Environment(\.sizeCategory) private var size
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AccessibilityFocusState private var focused: String?
+    @State private var confirmingClear = false
+
     private var currentItem: CatalogItem? { session.pending ?? session.playing }
     var body: some View {
         let queue = session.activeQueue
@@ -23,6 +28,15 @@ struct MusicQueuePanel: View {
             currentSection
             upcomingSection(rows: rows, base: base, queue: queue)
             clearSection(isEmpty: rows.isEmpty)
+        }
+        .musicForm()
+        .animation(reduced ? nil : .easeInOut(duration: 0.22), value: rows.map(\.id))
+        .confirmationDialog("清空队列？", isPresented: $confirmingClear, titleVisibility: .visible) {
+            Button("清空队列", role: .destructive) {
+                session.clearQueue()
+                focused = "queue-empty"
+            }
+            Button("取消", role: .cancel) { focused = "queue-clear" }
         }
         .navigationTitle("待播清单")
         .navigationBarTitleDisplayMode(.inline)
@@ -70,7 +84,8 @@ struct MusicQueuePanel: View {
             .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(.bordered)
-        .tint(.primary)
+        .buttonBorderShape(.capsule)
+        .tint(active ? Color.musicAccent : Color.primary)
     }
 
     // MARK: ② 当前曲目高亮区
@@ -90,7 +105,7 @@ struct MusicQueuePanel: View {
     private func upcomingSection(rows: [CatalogItem], base: Int, queue: [CatalogItem]) -> some View {
         Section(header: Text("接下来播放"), footer: Text("共 \(rows.count) 首")) {
             if rows.isEmpty {
-                Text("暂无待播歌曲")
+                Text("暂无待播歌曲").accessibilityFocused($focused, equals: "queue-empty")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .center)
@@ -101,6 +116,7 @@ struct MusicQueuePanel: View {
                 .onDelete { offsets in
                     guard session.activeQueue == queue else { return }
                     for offset in offsets.sorted(by: >) { session.removeQueueItem(at: base + offset) }
+                    if let offset = offsets.min() { focusAfterRemoval(at: offset) }
                 }
                 .onMove { offsets, destination in
                     guard session.activeQueue == queue else { return }
@@ -118,9 +134,11 @@ struct MusicQueuePanel: View {
             session.play(item, in: session.activeQueue)
         } label: {
             HStack(spacing: 12) {
-                MusicArtwork(item: item, cachedFile: session.library.artworkLocation(for: item), size: 44)
+                if !size.isAccessibilityCategory {
+                    MusicArtwork(item: item, cachedFile: session.library.artworkLocation(for: item), size: 48)
+                }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.title).font(.body)
+                    Text(item.title).font(.body.weight(.medium))
                     if !item.subtitle.isEmpty {
                         Text(item.subtitle).font(.subheadline).foregroundStyle(.secondary)
                     }
@@ -129,16 +147,17 @@ struct MusicQueuePanel: View {
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MusicPress())
+        .accessibilityFocused($focused, equals: item.id)
         .accessibilityLabel([item.title, item.subtitle].filter { !$0.isEmpty }.joined(separator: "，"))
         .accessibilityHint("播放这首歌曲")
         // 左扫移除/拖动重排的 VoiceOver 具名替代（拖动 alt：上移/下移逐位换行）。
-        .accessibilityAction(named: "移除") { removeRow(at: queueIndex, queue: queue) }
-        .accessibilityAction(named: "上移") { moveRow(offset: offset, by: -1, base: base, count: count, queue: queue) }
-        .accessibilityAction(named: "下移") { moveRow(offset: offset, by: 1, base: base, count: count, queue: queue) }
+        .accessibilityAction(named: "移除") { removeRow(at: queueIndex, offset: offset, queue: queue) }
+        .musicAction("上移", when: MusicNavigation.canMove(offset, by: -1, count: count)) { moveRow(offset: offset, by: -1, base: base, count: count, queue: queue) }
+        .musicAction("下移", when: MusicNavigation.canMove(offset, by: 1, count: count)) { moveRow(offset: offset, by: 1, base: base, count: count, queue: queue) }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button(role: .destructive) {
-                removeRow(at: queueIndex, queue: queue)
+                removeRow(at: queueIndex, offset: offset, queue: queue)
             } label: {
                 Label("移除", systemImage: "trash")
             }
@@ -148,15 +167,22 @@ struct MusicQueuePanel: View {
     /// 相邻行换位（VoiceOver 重排替代）：向下越行目标位按移除前坐标 +1。
     private func moveRow(offset: Int, by delta: Int, base: Int, count: Int, queue: [CatalogItem]) {
         let target = offset + delta
-        guard (0..<count).contains(target), session.activeQueue == queue else { return }
+        guard MusicNavigation.canMove(offset, by: delta, count: count), session.activeQueue == queue else { return }
         var shifted = IndexSet()
         shifted.insert(offset + base)
         session.reorderQueue(from: shifted, to: target + base + (delta > 0 ? 1 : 0))
+        focused = queue[offset + base].id
+        SystemAccessibilityAnnouncer().announce("已移到第\(target + 1)首")
     }
 
-    private func removeRow(at index: Int, queue: [CatalogItem]) {
+    private func focusAfterRemoval(at offset: Int) {
+        focused = MusicNavigation.afterRemoval(at: offset, in: session.upcomingQueue)?.id ?? "queue-empty"
+    }
+
+    private func removeRow(at index: Int, offset: Int, queue: [CatalogItem]) {
         guard session.activeQueue == queue else { return }
         session.removeQueueItem(at: index)
+        focusAfterRemoval(at: offset)
     }
 
     // MARK: ④ 清空队列
@@ -164,11 +190,11 @@ struct MusicQueuePanel: View {
     private func clearSection(isEmpty: Bool) -> some View {
         Section {
             Button(role: .destructive) {
-                session.clearQueue()
+                confirmingClear = true
             } label: {
                 Text("清空队列").frame(maxWidth: .infinity, minHeight: 44)
             }
-            .disabled(isEmpty)
+            .disabled(isEmpty).accessibilityFocused($focused, equals: "queue-clear")
         }
     }
 }
@@ -193,7 +219,7 @@ private struct MusicQueueCurrentRow: View {
                 if !item.subtitle.isEmpty {
                     Text(item.subtitle).font(.subheadline).foregroundStyle(.secondary)
                 }
-                Text(status).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Label(status, systemImage: "waveform").font(.subheadline.weight(.semibold)).foregroundStyle(Color.musicAccent)
             }
         }
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
